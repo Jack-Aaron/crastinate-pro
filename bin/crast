@@ -1,0 +1,1032 @@
+#!/usr/bin/env bash
+set -u
+umask 077
+export PYTHONDONTWRITEBYTECODE=1
+
+trim() { local s="$1"; s="${s#"${s%%[![:space:]]*}"}"; s="${s%"${s##*[![:space:]]}"}"; printf '%s' "$s"; }
+normalize_time() {
+  local s="${1,,}"
+  case "$s" in
+    "tomorrow morning") printf 'tomorrow 9am'; return ;;
+  esac
+  if [[ "$s" =~ ^in[[:space:]]+([0-9]+)[[:space:]]*(m|min|mins|minute|minutes)$ || "$s" =~ ^([0-9]+)[[:space:]]*(m|min|mins|minute|minutes)[[:space:]]+from[[:space:]]+now$ ]]; then
+    printf '+%s minutes' "${BASH_REMATCH[1]}"
+  elif [[ "$s" =~ ^in[[:space:]]+([0-9]+)[[:space:]]*(h|hr|hrs|hour|hours)$ || "$s" =~ ^([0-9]+)[[:space:]]*(h|hr|hrs|hour|hours)[[:space:]]+from[[:space:]]+now$ ]]; then
+    printf '+%s hours' "${BASH_REMATCH[1]}"
+  elif [[ "$s" =~ ^in[[:space:]]+([0-9]+)[[:space:]]*(d|day|days)$ || "$s" =~ ^([0-9]+)[[:space:]]*(d|day|days)[[:space:]]+from[[:space:]]+now$ ]]; then
+    printf '+%s days' "${BASH_REMATCH[1]}"
+  elif [[ "$s" =~ ^([0-9]+)(m|min|mins)$ ]]; then printf '+%s minutes' "${BASH_REMATCH[1]}"
+  elif [[ "$s" =~ ^([0-9]+)(h|hr|hrs)$ ]]; then printf '+%s hours' "${BASH_REMATCH[1]}"
+  elif [[ "$s" =~ ^([0-9]+)d$ ]]; then printf '+%s days' "${BASH_REMATCH[1]}"
+  else printf '%s' "$1"
+  fi
+}
+
+parse_when() {
+  local raw norm epoch now
+  raw="$(trim "$1")"; [[ -n "$raw" ]] || return 1
+  norm="$(normalize_time "$raw")"
+  epoch="$(date -d "$norm" +%s 2>/dev/null)" || return 1
+  now=$(date +%s)
+  if [[ "${2:-}" != strict ]] && (( epoch < now )) && [[ "${raw,,}" =~ ^[0-9]{1,2}(:[0-9]{2})?[[:space:]]*(am|pm)?$ ]]; then
+    epoch="$(date -d "tomorrow $raw" +%s)" || return 1
+  fi
+  if [[ "${2:-}" == strict ]]; then
+    (( epoch > now )) || return 2
+  else
+    (( epoch >= now )) || return 2
+  fi
+  printf '%s' "$epoch"
+}
+
+# Internal, read-only parser used by interactive bundle resume.
+if [[ "${1:-}" == _parse-resume-date ]]; then
+  [[ $# -eq 2 ]] || exit 1
+  parse_when "$2" strict
+  exit $?
+fi
+
+DATA_DIR="$HOME/.local/share/crast"
+DB="$DATA_DIR/crast.db"
+export CRAST_DEV_ISOLATED="${CRAST_DEV_ISOLATED:-0}"
+SELF="$HOME/.local/bin/crast"
+mkdir -p "$DATA_DIR"
+
+need() { command -v "$1" >/dev/null 2>&1 || { echo "Missing dependency: $1" >&2; exit 1; }; }
+for c in python3 date base64 flock; do need "$c"; done
+
+
+# Initialize and migrate the database atomically.
+python3 - "$DB" <<'CRAST_SCHEMA' || exit 1
+import sqlite3
+import sys
+
+try:
+    with sqlite3.connect(sys.argv[1], timeout=10) as db:
+        db.execute("PRAGMA foreign_keys=ON")
+        db.execute("BEGIN IMMEDIATE")
+
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS bundles (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+                paused INTEGER NOT NULL DEFAULT 0
+                    CHECK (paused IN (0,1))
+            )
+        """)
+
+        bundle_columns = {
+            r[1] for r in db.execute("PRAGMA table_info(bundles)")
+        }
+
+        if "paused" not in bundle_columns:
+            db.execute("""
+                ALTER TABLE bundles ADD COLUMN paused INTEGER
+                NOT NULL DEFAULT 0 CHECK (paused IN (0,1))
+            """)
+
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS reminders (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                task_b64 TEXT NOT NULL,
+                info_b64 TEXT NOT NULL DEFAULT '-',
+                created_at INTEGER NOT NULL,
+                due_at INTEGER NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending',
+                notified_at INTEGER,
+                completed_at INTEGER,
+                snooze_count INTEGER NOT NULL DEFAULT 0,
+                last_snoozed_at INTEGER
+            )
+        """)
+
+        columns = {
+            r[1] for r in db.execute("PRAGMA table_info(reminders)")
+        }
+
+        if "display_id" not in columns:
+            db.execute("""
+                ALTER TABLE reminders ADD COLUMN display_id INTEGER
+            """)
+
+        if "bundle_id" not in columns:
+            db.execute("""
+                ALTER TABLE reminders ADD COLUMN bundle_id INTEGER
+                REFERENCES bundles(id) ON DELETE SET NULL
+            """)
+
+        db.execute("""
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_crast_display_id
+            ON reminders(display_id)
+            WHERE display_id IS NOT NULL
+        """)
+
+        db.execute("""
+            CREATE INDEX IF NOT EXISTS idx_crast_reminders_bundle
+            ON reminders(bundle_id)
+        """)
+
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS crast_undo_log (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                command TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                changes_json TEXT NOT NULL,
+                undone_at INTEGER
+            )
+        """)
+
+        db.execute("""
+            UPDATE reminders SET display_id=NULL
+            WHERE status='completed' AND display_id IS NOT NULL
+        """)
+
+        used = {
+            r[0] for r in db.execute("""
+                SELECT display_id FROM reminders
+                WHERE display_id IS NOT NULL
+            """)
+        }
+
+        missing = db.execute("""
+            SELECT id FROM reminders
+            WHERE status<>'completed' AND display_id IS NULL
+            ORDER BY id
+        """).fetchall()
+
+        slot = 1
+        for (rid,) in missing:
+            while slot in used:
+                slot += 1
+            db.execute(
+                "UPDATE reminders SET display_id=? WHERE id=?",
+                (slot, rid)
+            )
+            used.add(slot)
+
+except sqlite3.Error as exc:
+    print(f"Crastinate Pro database initialization failed: {exc}", file=sys.stderr)
+    sys.exit(1)
+CRAST_SCHEMA
+
+b64e() { [[ -n "$1" ]] && printf '%s' "$1" | base64 -w0 || printf -- '-'; }
+b64d() { [[ "$1" != '-' && -n "$1" ]] && printf '%s' "$1" | base64 -d 2>/dev/null || true; }
+one_line() { local s="$1"; s="${s//$'\t'/ }"; s="${s//$'\r'/ }"; s="${s//$'\n'/ }"; printf '%s' "$s"; }
+fmt() { date -d "@$1" '+%a %b %d, %Y %H:%M'; }
+fmt_short() { date -d "@$1" '+%b %d %H:%M'; }
+
+usage() {
+cat <<'EOF2'
+Crastinate Pro (crast) - local desktop reminders
+
+Usage:
+  crast add "TASK" "WHEN" ["INFO"]
+  crast show [all|paused|ID]
+  crast edit ID
+  crast done ID
+  crast undo [--last]
+  crast punt [ID|--all]
+  crast spread [--apply]
+  crast snooze ID [DURATION] [--exact]
+  crast pause ID|BUNDLE_ID
+  crast resume ID ["WHEN"]
+  crast resume BUNDLE_ID
+  crast kill ID
+  crast bundle COMMAND [ARGS...]
+  crast unbundle BUNDLE_ID
+  crast --help
+
+Examples:
+  crast add "Call dentist" "3pm"
+  crast add "Submit paperwork" "tomorrow 3pm"
+  crast add "Check server" "2 hours from now"
+  crast add "Call insurance" "next friday 3pm" "Have claim number ready."
+  crast snooze 12 30m
+  crast snooze 12 2h
+  crast pause 12
+  crast undo
+  crast undo --last
+  crast punt
+  crast punt 12
+  crast punt --all
+  crast spread
+  crast spread --apply
+  crast resume 12 "tomorrow 9am"
+  crast show paused
+  crast show 12
+EOF2
+  printf '\n'
+  bundle_usage
+}
+
+bundle_usage() {
+cat <<'BUNDLE_HELP'
+Bundle commands:
+  crast bundle create "NAME" [ID...]
+  crast bundle list
+  crast bundle show BUNDLE_ID
+  crast bundle add BUNDLE_ID ID...
+  crast bundle remove BUNDLE_ID ID...
+  crast bundle rename BUNDLE_ID "NEW_NAME"
+  crast unbundle BUNDLE_ID
+  crast bundle help
+
+Bundle examples:
+  crast bundle create "Home Projects" 17 2 16
+  crast bundle list
+  crast bundle show B1
+  crast bundle add B1 12
+  crast bundle remove B1 12
+  crast bundle rename B1 "House Projects"
+  crast pause B1
+  crast resume B1
+  crast unbundle B1
+
+Unbundling preserves the reminders.
+The shorter "unbund" command is also supported.
+BUNDLE_HELP
+}
+
+# Each call runs one internal query, printing tab-separated rows or a change count.
+crast_query() {
+  python3 - "$DB" "$1" <<'SQL_READ'
+import sqlite3
+import sys
+with sqlite3.connect(sys.argv[1], timeout=5) as db:
+    cursor = db.execute(sys.argv[2])
+    if cursor.description is None:
+        print(cursor.rowcount)
+    else:
+        for row in cursor:
+            print(*("" if value is None else value for value in row), sep="\t")
+SQL_READ
+}
+
+getrow() {
+  crast_query     "SELECT id,task_b64,info_b64,created_at,due_at,status,
+            COALESCE(notified_at,0),COALESCE(completed_at,0),
+            snooze_count,COALESCE(last_snoozed_at,0)
+     FROM reminders
+     WHERE display_id=$1;"
+}
+
+getrow_internal() {
+  crast_query     "SELECT id,COALESCE(display_id,0),task_b64,info_b64,
+            created_at,due_at,status,
+            COALESCE(notified_at,0),COALESCE(completed_at,0),
+            snooze_count,COALESCE(last_snoozed_at,0)
+     FROM reminders
+     WHERE id=$1;"
+}
+
+# User-initiated writes and their inverse are committed together by the helper.
+crast_mutate() {
+  need python3
+  python3 "$HOME/.local/bin/crast-local" "$DB" mutate "$@"
+}
+
+cmd_add() {
+  [[ $# -ge 2 && $# -le 3 ]] || { echo 'Usage: crast add "TASK" "WHEN" ["INFO"]' >&2; return 2; }
+  local task info due rc id now
+  task="$(one_line "$(trim "$1")")"; info="$(one_line "${3:-}")"
+  [[ -n "$task" ]] || { echo 'Error: empty task.' >&2; return 2; }
+  due="$(parse_when "$2")"; rc=$?
+  (( rc == 0 )) || { (( rc == 2 )) && echo 'Error: that time is in the past.' >&2 || echo "Error: could not understand: $2" >&2; return 2; }
+  now=$(date +%s)
+  id=$(crast_mutate add "WITH RECURSIVE slots(n) AS (
+       SELECT 1 UNION ALL SELECT n+1 FROM slots
+       WHERE EXISTS (SELECT 1 FROM reminders WHERE display_id=n)
+     ) INSERT INTO reminders(task_b64,info_b64,created_at,due_at,display_id)
+     SELECT '$(b64e "$task")','$(b64e "$info")',$now,$due,MAX(n) FROM slots;
+     SELECT display_id FROM reminders WHERE id=last_insert_rowid();") || return 1
+  [[ "$id" =~ ^[1-9][0-9]*$ ]] || return 1
+
+  printf 'Added #%s: %s\nWhen: %s\n' "$id" "$task" "$(fmt "$due")"
+  [[ -n "$info" ]] && printf 'Info: %s\n' "$info"
+  return 0
+}
+
+cmd_show_detail() {
+  local row rid task64 info64 created due status
+  local notified completed snoozes last_snoozed
+  local task info display when now
+
+  row=$(getrow "$1") || return 1
+
+  [[ -n "$row" ]] || {
+    echo "Error: #$1 not found." >&2
+    return 1
+  }
+
+  IFS=$'\t' read -r rid task64 info64 created due status \
+    notified completed snoozes last_snoozed <<< "$row"
+
+  task=$(b64d "$task64")
+  info=$(b64d "$info64")
+  display="$status"
+  now=$(date +%s)
+
+  if [[ "$status" != completed && "$status" != paused ]] &&
+     [[ "$(crast_query "SELECT COUNT(*) FROM reminders WHERE id=$rid AND EXISTS (SELECT 1 FROM bundles b WHERE b.id=reminders.bundle_id AND b.paused=1);")" == 1 ]]; then
+    display=suspended
+    when=$(fmt "$due")
+  elif [[ "$status" == paused ]]; then
+    when=$(fmt "$due")
+  else
+    when=$(fmt "$due")
+    [[ "$status" == pending && $due -le $now ]] && display=due
+    [[ "$status" == notified ]] && display=overdue
+      [[ "$display" == pending ]] && display=active
+  fi
+
+  printf '%-9s %s\n' \
+    'ID:' "$1" \
+    'Task:' "$task" \
+    'Status:' "$display" \
+    'When:' "$when" \
+    'Info:' "${info:-(none)}"
+}
+
+cmd_show() {
+  local mode="${1:-active}"
+
+  if [[ $# -eq 1 && "$mode" =~ ^[0-9]+$ ]]; then
+    cmd_show_detail "$mode"
+    return $?
+  fi
+
+  [[ $# -le 1 && "$mode" =~ ^(active|all|paused)$ ]] || {
+    echo 'Usage: crast show [all|paused|ID]' >&2
+    return 2
+  }
+
+  python3 "$HOME/.local/bin/crast-local" "$DB" render-show "$mode"
+}
+
+cmd_done() {
+  [[ $# -eq 1 && "$1" =~ ^[0-9]+$ ]] || { echo 'Usage: crast done ID' >&2; return 2; }
+  local row rid task64 status now changed
+  row=$(getrow "$1"); [[ -n "$row" ]] || { echo "Error: #$1 not found." >&2; return 1; }
+  IFS=$'\t' read -r rid task64 _ _ _ status _ _ _ _ <<< "$row"
+  [[ "$status" != completed ]] || { echo "#$1 is already complete."; return; }
+  now=$(date +%s)
+  changed=$(crast_mutate done "UPDATE reminders
+     SET status='completed',
+         completed_at=$now,
+         display_id=NULL
+     WHERE id=$rid AND display_id=$1 AND status<>'completed';
+     SELECT changes();") || return 1
+  [[ "$changed" == 1 ]] || { echo "Error: reminder state changed." >&2; return 1; }
+  printf 'Completed #%s: %s\n' "$1" "$(b64d "$task64")"
+}
+
+cmd_snooze() {
+  [[ $# -ge 1 && $# -le 3 && "$1" =~ ^[0-9]+$ ]] || { echo 'Usage: crast snooze ID [DURATION] [--exact]' >&2; return 2; }
+  local id="$1" spec='' exact=0 row rid status due requested rc
+  shift
+  if [[ $# -gt 0 && "$1" != --exact ]]; then spec="$1"; shift; fi
+  if [[ $# -gt 0 && "$1" == --exact ]]; then exact=1; shift; fi
+  [[ $# -eq 0 ]] || { echo 'Usage: crast snooze ID [DURATION] [--exact]' >&2; return 2; }
+  row=$(getrow "$id"); [[ -n "$row" ]] || { echo "Error: #$id not found." >&2; return 1; }
+  IFS=$'\t' read -r rid _ _ _ _ status _ _ _ _ <<< "$row"
+  [[ "$status" != completed ]] || { echo "Error: #$id is complete." >&2; return 1; }
+  [[ "$status" != paused ]] || { echo "Error: #$id is paused. Use crast resume $id." >&2; return 1; }
+  if [[ -z "$spec" ]]; then read -r -p 'Snooze for [10m]: ' spec || return 1; spec=${spec:-10m}; fi
+  requested=$(parse_when "$spec"); rc=$?
+  (( rc == 0 )) || { echo "Error: could not understand snooze: $spec" >&2; return 2; }
+  need python3
+  due=$(python3 "$HOME/.local/bin/crast-local" "$DB" smart-snooze cli "$rid" "$requested" "$exact" "$id") || return 1
+  printf 'Snoozed #%s until %s\n' "$id" "$(fmt "$due")"
+}
+
+cmd_pause() {
+  if [[ $# -eq 1 && "$1" =~ ^[Bb][0-9]+$ ]]; then
+    python3 "$HOME/.local/bin/crast-local" "$DB" bundle-pause "${1^^}"
+    return $?
+  fi
+  [[ $# -eq 1 && "$1" =~ ^[0-9]+$ ]] || {
+    echo 'Usage: crast pause ID' >&2
+    return 2
+  }
+
+  local row rid task64 status changed
+
+  row=$(getrow "$1")
+  [[ -n "$row" ]] || {
+    echo "Error: #$1 not found." >&2
+    return 1
+  }
+
+  IFS=$'\t' read -r rid task64 _ _ _ status _ _ _ _ <<< "$row"
+
+  if [[ "$status" == paused ]]; then
+    echo "#$1 is already paused."
+    return 0
+  fi
+
+  changed=$(crast_mutate pause "UPDATE reminders
+     SET status='paused', notified_at=NULL
+     WHERE id=$rid AND status IN ('pending','notified');
+     SELECT changes();") || return 1
+
+  [[ "$changed" == 1 ]] || {
+    echo "Error: reminder could not be paused." >&2
+    return 1
+  }
+
+  # Stop an outstanding notification process, if present.
+  if [[ "${CRAST_DEV_ISOLATED:-0}" != 1 ]]; then
+    systemctl --user stop "crast-notify@$rid.service" >/dev/null 2>&1 || true
+  fi
+
+  printf 'Paused #%s: %s\n' "$1" "$(b64d "$task64")"
+}
+
+cmd_resume() {
+  if [[ $# -eq 1 && "$1" =~ ^[Bb][0-9]+$ ]]; then
+    python3 "$HOME/.local/bin/crast-local" "$DB" bundle-resume "${1^^}"
+    return $?
+  fi
+  [[ $# -ge 1 && $# -le 2 && "$1" =~ ^[0-9]+$ ]] || {
+    echo 'Usage: crast resume ID ["WHEN"]' >&2
+    return 2
+  }
+
+  local row rid task64 status spec due changed
+
+  row=$(getrow "$1")
+  [[ -n "$row" ]] || {
+    echo "Error: #$1 not found." >&2
+    return 1
+  }
+
+  IFS=$'\t' read -r rid task64 _ _ _ status _ _ _ _ <<< "$row"
+
+  [[ "$status" == paused ]] || {
+    echo "Error: #$1 is not paused." >&2
+    return 1
+  }
+
+  spec="${2:-}"
+
+  if [[ -z "$spec" ]]; then
+    [[ -t 0 ]] || {
+      echo 'Error: a new scheduled time is required.' >&2
+      return 2
+    }
+
+    read -r -e -p 'Resume when: ' spec || return 1
+  fi
+
+  [[ -n "$(trim "$spec")" ]] || {
+    echo 'Resume cancelled.'
+    return 0
+  }
+
+  due=$(parse_when "$spec") || {
+    echo "Error: invalid or past time: $spec" >&2
+    return 2
+  }
+
+  changed=$(crast_mutate resume "UPDATE reminders
+     SET status='pending',
+         due_at=$due,
+         notified_at=NULL,
+         completed_at=NULL
+     WHERE id=$rid AND status='paused';
+     SELECT changes();") || return 1
+
+  [[ "$changed" == 1 ]] || {
+    echo 'Error: reminder state changed.' >&2
+    return 1
+  }
+
+  printf 'Resumed #%s: %s\nWhen: %s\n' \
+    "$1" "$(b64d "$task64")" "$(fmt "$due")"
+}
+
+cmd_kill() {
+  [[ $# -eq 1 && "$1" =~ ^[0-9]+$ ]] || { echo 'Usage: crast kill ID' >&2; return 2; }
+  local row rid task64 changed
+  row=$(getrow "$1"); [[ -n "$row" ]] || { echo "Error: #$1 not found." >&2; return 1; }
+  IFS=$'\t' read -r rid task64 _ _ _ _ _ _ _ _ <<< "$row"
+  changed=$(crast_mutate kill "DELETE FROM reminders WHERE id=$rid AND display_id=$1; SELECT changes();") || return 1
+  [[ "$changed" == 1 ]] || { echo "Error: reminder state changed." >&2; return 1; }
+  printf 'Killed #%s: %s\n' "$1" "$(b64d "$task64")"
+}
+
+cmd_edit() {
+  [[ $# -eq 1 && "$1" =~ ^[0-9]+$ ]] || {
+    echo 'Usage: crast edit ID' >&2
+    return 2
+  }
+
+  local row rid task64 info64 due status task info
+  local newtask newwhen newinfo newdue changed
+
+  row=$(getrow "$1")
+  [[ -n "$row" ]] || {
+    echo "Error: #$1 not found." >&2
+    return 1
+  }
+
+  IFS=$'\t' read -r rid task64 info64 _ due status _ _ _ _ <<< "$row"
+
+  task=$(b64d "$task64")
+  info=$(b64d "$info64")
+
+  read -e -i "$task" -p 'Task: ' newtask || return 1
+
+  if [[ "$status" != paused ]]; then
+    read -e -i "$(date -d "@$due" '+%m/%d/%Y %H:%M')" \
+      -p 'When: ' newwhen || return 1
+  fi
+
+  read -e -i "$info" -p 'Info: ' newinfo || return 1
+
+  newtask="$(one_line "$(trim "$newtask")")"
+  newinfo="$(one_line "$newinfo")"
+
+  [[ -n "$newtask" ]] || {
+    echo 'Error: empty task.' >&2
+    return 2
+  }
+
+  if [[ "$status" == paused ]]; then
+    changed=$(crast_mutate edit "UPDATE reminders
+       SET task_b64='$(b64e "$newtask")',
+           info_b64='$(b64e "$newinfo")'
+       WHERE id=$rid AND status='paused';
+       SELECT changes();") || return 1
+  else
+    newdue=$(parse_when "$newwhen") || {
+      echo 'Error: invalid/past time.' >&2
+      return 2
+    }
+
+    changed=$(crast_mutate edit "UPDATE reminders
+       SET task_b64='$(b64e "$newtask")',
+           info_b64='$(b64e "$newinfo")',
+           due_at=$newdue,
+           status='pending',
+           notified_at=NULL,
+           completed_at=NULL
+       WHERE id=$rid AND status IN ('pending','notified');
+       SELECT changes();") || return 1
+  fi
+
+  [[ "$changed" == 1 ]] || {
+    echo 'Error: reminder state changed.' >&2
+    return 1
+  }
+
+  printf 'Updated #%s: %s\n' "$1" "$newtask"
+
+  if [[ "$status" == paused ]]; then
+    echo 'Status: paused'
+  else
+    printf 'When: %s\n' "$(fmt "$newdue")"
+  fi
+}
+
+details_gui() {
+  local row display_id task64 info64 due status snoozes task info title
+
+  row=$(getrow_internal "$1")
+  [[ -n "$row" ]] || return
+
+  IFS=$'\t' read -r _ display_id task64 info64 _ due status _ _ snoozes _ <<< "$row"
+
+  task=$(b64d "$task64")
+  info=$(b64d "$info64")
+
+  [[ "$display_id" != 0 ]] &&
+    title="Crastinate Pro #$display_id" ||
+    title="Crastinate Pro"
+
+  {
+    printf '%s\n\n' "$task"
+    [[ -n "$info" ]] && printf '%s\n\n' "$info"
+    printf 'Scheduled: %s\nStatus: %s\nSnoozed: %s time(s)\n' \
+      "$(fmt "$due")" "$status" "$snoozes"
+  } |
+    zenity --text-info \
+      --title="$title" \
+      --width=520 \
+      --height=300 2>/dev/null || true
+}
+
+done_internal() {
+  local now changed
+  now=$(date +%s)
+  changed=$(crast_mutate done "UPDATE reminders
+     SET status='completed', completed_at=$now, display_id=NULL
+     WHERE id=$1 AND status='notified' AND due_at=$2 AND notified_at=$3
+      AND NOT EXISTS (SELECT 1 FROM bundles b WHERE b.id=reminders.bundle_id AND b.paused=1);
+     SELECT changes();") || return 1
+  [[ "$changed" == 1 ]]
+}
+
+snooze_internal() {
+  local spec="$2" requested rc
+  requested=$(parse_when "$spec"); rc=$?
+  (( rc == 0 )) || return 2
+  need python3
+  python3 "$HOME/.local/bin/crast-local" "$DB" smart-snooze gui "$1" "$requested" 0 "$3" "$4"
+}
+
+snooze_gui() {
+  local row display_id choice custom due
+
+  row=$(getrow_internal "$1")
+  [[ -n "$row" ]] || return
+
+  IFS=$'\t' read -r _ display_id _ _ _ _ _ _ _ _ _ <<< "$row"
+
+  [[ "$display_id" != 0 ]] || return
+
+  choice=$(zenity \
+    --list \
+    --title="Snooze Crastinate Pro #$display_id" \
+    --text='Snooze for:' \
+    --column=Duration \
+    '10 minutes' \
+    '30 minutes' \
+    '1 hour' \
+    '2 hours' \
+    'Tomorrow morning' \
+    'Custom...' \
+    --width=350 \
+    --height=360 2>/dev/null) || return
+
+  case "$choice" in
+    '10 minutes')
+      due=$(snooze_internal "$1" 10m "$2" "$3") || return
+      ;;
+    '30 minutes')
+      due=$(snooze_internal "$1" 30m "$2" "$3") || return
+      ;;
+    '1 hour')
+      due=$(snooze_internal "$1" 1h "$2" "$3") || return
+      ;;
+    '2 hours')
+      due=$(snooze_internal "$1" 2h "$2" "$3") || return
+      ;;
+    'Tomorrow morning')
+      due=$(snooze_internal "$1" 'tomorrow morning' "$2" "$3") || return
+      ;;
+    'Custom...')
+      custom=$(zenity \
+        --entry \
+        --title="Custom snooze #$display_id" \
+        --text='Examples: 45m, 3h, tomorrow 9am' 2>/dev/null) || return
+
+      [[ -n "$custom" ]] || return
+
+      due=$(snooze_internal "$1" "$custom" "$2" "$3") || {
+        zenity --error \
+          --text="Could not snooze: invalid time or reminder changed." 2>/dev/null || true
+        return
+      }
+      ;;
+  esac
+
+  notify-send \
+    --app-name="Crastinate Pro" \
+    --icon=appointment-soon \
+    "Crastinate Pro #$display_id snoozed" \
+    "Until $(fmt "$due")" 2>/dev/null || true
+}
+
+# Only deliver notifications to an active, unlocked desktop.
+crast_session_ready() {
+  local sid owner type active locked
+
+  while read -r sid owner _; do
+    [[ "$owner" == "$UID" ]] || continue
+
+    type=$(loginctl show-session "$sid" -p Type --value 2>/dev/null)
+    active=$(loginctl show-session "$sid" -p Active --value 2>/dev/null)
+    locked=$(loginctl show-session "$sid" -p LockedHint --value 2>/dev/null)
+
+    if [[ "$type" == wayland || "$type" == x11 ]]; then
+      [[ "$active" == yes && "$locked" == no ]] && return 0
+    fi
+  done < <(loginctl list-sessions --no-legend --no-pager)
+
+  return 1
+}
+
+format_overdue() {
+  local seconds=$1 days hours minutes joined
+  local -a parts=()
+
+  days=$((seconds / 86400))
+  hours=$((seconds % 86400 / 3600))
+  minutes=$((seconds % 3600 / 60))
+
+  (( days == 1 )) && parts+=("1 day")
+  (( days > 1 )) && parts+=("$days days")
+  (( hours == 1 )) && parts+=("1 hour")
+  (( hours > 1 )) && parts+=("$hours hours")
+  (( minutes == 1 )) && parts+=("1 minute")
+  (( minutes > 1 )) && parts+=("$minutes minutes")
+
+  if (( ${#parts[@]} == 0 )); then
+    printf 'less than 1 minute'
+  else
+    printf -v joined '%s, ' "${parts[@]}"
+    printf '%s' "${joined%, }"
+  fi
+}
+
+cmd_notify() {
+  [[ "${CRAST_DEV_ISOLATED:-0}" != 1 ]] || return 0
+  local row display_id task64 info64 due status task info
+  local action body now late title urgency notification_id
+  local fd pid lockfd gatefd sent changed
+
+  [[ "${1:-}" =~ ^[0-9]+$ ]] || return 2
+
+  # Prevent duplicate notification processes.
+  exec {lockfd}>"$DATA_DIR/notify-$1.lock"
+  flock -n "$lockfd" || return 0
+
+  crast_session_ready || return 0
+
+  exec {gatefd}>"$DATA_DIR/notification-gate.lock"
+  flock -x "$gatefd" || return 1
+
+  row=$(getrow_internal "$1")
+  [[ -n "$row" ]] || return 0
+
+  IFS=$'\t' read -r _ display_id task64 info64 _ due status _ _ _ _ <<< "$row"
+
+  now=$(date +%s)
+  [[ "$status" == pending && "$display_id" != 0 ]] || return 0
+  [[ "$(crast_query "SELECT COUNT(*) FROM reminders WHERE id=$1 AND NOT EXISTS (SELECT 1 FROM bundles b WHERE b.id=reminders.bundle_id AND b.paused=1);")" == 1 ]] || return 0
+  (( due <= now )) || return 0
+
+  task=$(b64d "$task64")
+  info=$(b64d "$info64")
+  late=$((now - due))
+
+  title="Crastinate Pro Reminder"
+  urgency=normal
+  body="Due: $(fmt "$due")"
+
+  # Allow normal timer scheduling latency.
+  if (( late >= 120 )); then
+    title="MISSED — Crastinate Pro Reminder"
+    urgency=critical
+    body="Originally scheduled: $(fmt "$due")"
+    body+=$'\n'"Overdue by: $(format_overdue "$late")"
+  fi
+
+  [[ -n "$info" ]] && body+=$'\n\n'"$info"
+
+  exec {fd}< <(
+    exec stdbuf -oL notify-send \
+      --app-name="Crastinate Pro" \
+      --icon=appointment-soon \
+      --urgency="$urgency" \
+      --print-id \
+      --action=details=Details \
+      --action=snooze=Snooze \
+      --action=done=Done \
+      "$title" \
+      "$task"$'\n'"$body"
+  )
+  pid=$!
+
+  # Wait for a valid notification ID before updating SQLite.
+  if ! IFS= read -r -t 15 notification_id <&"$fd" ||
+     [[ ! "$notification_id" =~ ^[1-9][0-9]*$ ]]; then
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    exec {fd}<&-
+    return 1
+  fi
+
+  sent=$(date +%s)
+
+  changed=$(crast_query \
+    "UPDATE reminders
+     SET status='notified', notified_at=$sent
+     WHERE id=$1
+       AND status='pending'
+       AND due_at=$due
+       AND NOT EXISTS (SELECT 1 FROM bundles b WHERE b.id=reminders.bundle_id AND b.paused=1);
+     ")
+
+  flock -u "$gatefd"
+  exec {gatefd}>&-
+
+  if [[ "$changed" != 1 ]]; then
+    gdbus call --session --dest org.freedesktop.Notifications \
+      --object-path /org/freedesktop/Notifications \
+      --method org.freedesktop.Notifications.CloseNotification "$notification_id" \
+      >/dev/null 2>&1 || true
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    exec {fd}<&-
+    return 0
+  fi
+
+  action=""
+  IFS= read -r action <&"$fd" || true
+  exec {fd}<&-
+  wait "$pid" 2>/dev/null || true
+
+  # Ignore callbacks belonging to an older reminder schedule.
+  [[ "$(crast_query \
+    "SELECT COUNT(*) FROM reminders
+     WHERE id=$1
+       AND status='notified'
+       AND due_at=$due
+       AND notified_at=$sent
+       AND NOT EXISTS (SELECT 1 FROM bundles b WHERE b.id=reminders.bundle_id AND b.paused=1);")" == 1 ]] || return 0
+
+  case "$action" in
+    details) details_gui "$1" ;;
+    snooze)  snooze_gui "$1" "$due" "$sent" ;;
+    done)    done_internal "$1" "$due" "$sent" ;;
+  esac
+}
+
+# Deliver a passive overview once per local calendar day.
+crast_daily_briefing() (
+  local today start end now marker idle
+  local rows section id due task64 status task line
+  local today_tasks="" overdue_tasks="" paused_tasks=""
+  local body title notification_id gatefd
+
+  today=$(date +%F)
+  marker="$DATA_DIR/briefing-last-date"
+
+  # Prevent concurrent briefing attempts.
+  exec 9>"$DATA_DIR/briefing.lock"
+  flock -n 9 || return 0
+
+  if [[ -f "$marker" ]] && [[ "$(<"$marker")" == "$today" ]]; then
+    return 0
+  fi
+
+  crast_session_ready || return 0
+
+  [[ "${XDG_CURRENT_DESKTOP:-}" == *GNOME* ]] || return 0
+  # Query GNOME's native idle monitor (Wayland and X11).
+  local idle_reply
+
+  idle_reply=$(timeout 5s busctl --user call \
+    org.gnome.Mutter.IdleMonitor \
+    /org/gnome/Mutter/IdleMonitor/Core \
+    org.gnome.Mutter.IdleMonitor \
+    GetIdletime) || return 1
+
+  idle="${idle_reply#t }"
+
+  [[ "$idle" =~ ^[0-9]+$ ]] || return 0
+  (( idle <= 120000 )) || return 0
+
+  start=$(date -d "$today 00:00" +%s) || return 1
+  end=$(date -d "$today +1 day 00:00" +%s) || return 1
+  now=$(date +%s)
+
+  exec {gatefd}>"$DATA_DIR/notification-gate.lock"
+  flock -x "$gatefd" || return 1
+
+  rows=$(crast_query \
+    "SELECT
+       CASE
+         WHEN status='paused' THEN 3
+         WHEN due_at>=$start THEN 1
+         ELSE 2
+       END AS section,
+       COALESCE(display_id,0),
+       due_at,
+       task_b64,
+       status
+     FROM reminders
+     WHERE (status='paused'
+        OR (status IN ('pending','notified') AND due_at<$end))
+       AND NOT EXISTS (SELECT 1 FROM bundles b WHERE b.id=reminders.bundle_id AND b.paused=1)
+     ORDER BY section,due_at,id;") || return 1
+
+  # Nothing to review today.
+  if [[ -z "$rows" ]]; then
+    printf '%s\n' "$today" > "$marker"
+    return
+  fi
+
+  while IFS=$'\t' read -r section id due task64 status; do
+    [[ -n "$section" ]] || continue
+    task=$(one_line "$(b64d "$task64")")
+
+    case "$section" in
+      1)
+        printf -v line '• #%s — %s — %s' \
+          "$id" "$(date -d "@$due" '+%H:%M')" "$task"
+
+        if [[ "$status" == notified ]]; then
+          line+=" (overdue)"
+        elif (( due <= now )); then
+          line+=" (due)"
+        fi
+
+        today_tasks+="$line"$'\n'
+        ;;
+      2)
+        printf -v line '• #%s — %s' "$id" "$task"
+        overdue_tasks+="$line"$'\n'
+        ;;
+      3)
+        printf -v line '• #%s — %s' "$id" "$task"
+        paused_tasks+="$line"$'\n'
+        ;;
+    esac
+
+  done <<< "$rows"
+
+  today_tasks="${today_tasks%$'\n'}"
+  overdue_tasks="${overdue_tasks%$'\n'}"
+  paused_tasks="${paused_tasks%$'\n'}"
+
+  printf -v body 'TODAY\n%s\n\nOVERDUE\n%s\n\nPAUSED\n%s' \
+    "${today_tasks:-None}" \
+    "${overdue_tasks:-None}" \
+    "${paused_tasks:-None}"
+
+  # Escape notification markup.
+  body=$(printf '%s' "$body" |
+    sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g')
+
+  title="Crastinate Pro — $(date -d "$today" '+%A, %B %-d')"
+
+  notification_id=$(
+    DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=/run/user/$UID/bus}" \
+    timeout 10s notify-send \
+      --app-name="Crastinate Pro" \
+      --icon=appointment-soon \
+      --urgency=normal \
+      --print-id \
+      "$title" "$body"
+  ) || return 1
+
+  [[ "$notification_id" =~ ^[1-9][0-9]*$ ]] || return 1
+
+  printf '%s\n' "$today" > "$marker"
+  echo "Crastinate Pro daily briefing delivered: $today"
+)
+
+cmd_tick() {
+  [[ "${CRAST_DEV_ISOLATED:-0}" != 1 ]] || { echo "Development tick: desktop notifications disabled."; return 0; }
+  local now ids id
+
+  crast_session_ready || return 0
+
+  now=$(date +%s)
+
+  ids=$(crast_query \
+    "SELECT id FROM reminders
+     WHERE status='pending' AND due_at<=$now
+       AND NOT EXISTS (SELECT 1 FROM bundles b WHERE b.id=reminders.bundle_id AND b.paused=1)
+     ORDER BY due_at,id;") || return 1
+
+  while IFS= read -r id; do
+    [[ -n "$id" ]] || continue
+
+    if systemctl --user cat crast-notify@.service >/dev/null 2>&1; then
+      systemctl --user start --no-block \
+        "crast-notify@$id.service" || true
+    else
+      "$SELF" _notify "$id" >/dev/null 2>&1 &
+    fi
+  done <<< "$ids"
+
+  crast_daily_briefing || echo "Crastinate Pro briefing failed; will retry." >&2
+}
+
+case "${1:---help}" in
+  add) shift; cmd_add "$@" ;;
+  show) shift; cmd_show "$@" ;;
+  bundle)
+    shift
+    case "${1:-help}" in
+      help|-h|--help) bundle_usage ;;
+      *) need python3; exec python3 "$HOME/.local/bin/crast-local" "$DB" bundle "$@" ;;
+    esac
+    ;;
+  unbund|unbundle) shift; need python3; exec python3 "$HOME/.local/bin/crast-local" "$DB" bundle unbund "$@" ;;
+  edit) shift; cmd_edit "$@" ;;
+  done) shift; cmd_done "$@" ;;
+  undo|punt|spread) op="$1"; shift; need python3; exec python3 "$HOME/.local/bin/crast-local" "$DB" "$op" "$@" ;;
+  snooze) shift; cmd_snooze "$@" ;;
+  pause) shift; cmd_pause "$@" ;;
+  resume) shift; cmd_resume "$@" ;;
+  kill) shift; cmd_kill "$@" ;;
+  tick) shift; cmd_tick "$@" ;;
+  _notify) shift; cmd_notify "$@" ;;
+  -h|--help|help) usage ;;
+  *) echo "Unknown command: $1" >&2; usage >&2; exit 2 ;;
+esac

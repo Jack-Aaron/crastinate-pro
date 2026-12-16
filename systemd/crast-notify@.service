@@ -1,0 +1,6 @@
+[Unit]
+Description=Crastinate Pro reminder notification #%i
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/crast _notify %i

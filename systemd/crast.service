@@ -1,0 +1,6 @@
+[Unit]
+Description=Check Crastinate Pro reminders
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/crast tick
