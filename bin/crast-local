@@ -1079,13 +1079,105 @@ def render_bundled_show(db, mode):
             "────────────────────────"
         )
         print(
-            f"{PURPLE}add · show · bundle · unbundle · edit · snooze · "
+            f"{PURPLE}add · show · bundle · unbundle · merge · edit · snooze · "
             f"punt · spread{RESET}"
         )
         print(
             f"{PURPLE}pause · resume · done · undo · kill · help"
             f"{RESET}"
         )
+
+def edit_notes(text):
+    import shlex
+    import tempfile
+
+    editor = shlex.split(os.getenv("VISUAL") or os.getenv("EDITOR") or "nano")
+    if not editor:
+        raise ValueError("Set EDITOR to a terminal editor.")
+    with tempfile.TemporaryDirectory(prefix="task-edit-") as directory:
+        path = Path(directory) / "info.txt"
+        path.write_bytes(text.encode("utf-8"))
+        if subprocess.run([*editor, str(path)]).returncode:
+            raise ValueError("Editor exited unsuccessfully. Nothing changed.")
+        result = path.read_bytes().decode("utf-8")
+        if "\x00" in result:
+            raise ValueError("Notes cannot contain NUL characters.")
+        return result
+
+
+def combine_notes(db, args, single=False):
+    edit = single or args[-1:] == ["--edit"]
+    if edit and not single:
+        args = args[:-1]
+    if (len(args) != 1 if single else len(args) < 2) or not all(
+            value.isascii() and value.isdecimal() for value in args):
+        raise ValueError("Usage: crast edit ID --info | crast merge DEST SOURCE [SOURCE ...] [--edit]")
+    ids = list(map(int, args))
+    if min(ids) < 1 or len(set(ids)) != len(ids):
+        raise ValueError("Use distinct positive task IDs.")
+
+    db.execute("BEGIN")
+    by_slot = {r["display_id"]: r for r in snapshot(db).values()
+               if r["status"] != "completed"}
+    bundles = snapshot_bundles(db)
+    db.commit()
+    for slot in ids:
+        if slot not in by_slot:
+            raise ValueError(f"Task #{slot} not found.")
+    rows = [by_slot[i] for i in ids]
+    dest, *sources = rows
+    bids = {r["bundle_id"] for r in rows if r["bundle_id"] is not None}
+
+    def decode(value):
+        return "" if value == "-" else base64.b64decode(value, validate=True).decode("utf-8")
+
+    def schedule(row):
+        return dt.datetime.fromtimestamp(row["due_at"]).strftime("%Y-%m-%d %H:%M")
+
+    for index, row in enumerate(rows):
+        role = "Editing" if single else ("Absorb" if index else "Keep")
+        bid = row["bundle_id"]
+        group = f' B{bid} {bundles[bid]["name"]}' if bid is not None else ""
+        if bid is not None and bundles[bid]["paused"]:
+            group += " (suspended)"
+        print(f'{role} #{row["display_id"]}: {task_text(row)} | {schedule(row)} | {row["status"]}{group}')
+
+    original = decode(dest["info_b64"])
+    parts = [original] if original else []
+    for row in sources:
+        parts.append(f'--- Merged from #{row["display_id"]}: {decode(row["task_b64"])} ---\n'
+                     f'Previously scheduled: {schedule(row)}\n{decode(row["info_b64"])}')
+    text = "\n\n".join(parts)
+    try:
+        if edit:
+            text = edit_notes(text)
+        if single and text == original:
+            print("No changes.")
+            return
+        if sources:
+            print("Only the first task keeps its schedule and ID. Source reminders will be removed.")
+        if not text:
+            print("Warning: the resulting notes are empty.")
+        if input("Save changes? [y/N] ").strip().lower() not in ("y", "yes"):
+            print("Cancelled.")
+            return
+    except (EOFError, KeyboardInterrupt):
+        print("\nCancelled.")
+        return
+
+    encoded = base64.b64encode(text.encode("utf-8")).decode("ascii") or "-"
+    with notification_gate(db):
+        before = start_change(db)
+        current = snapshot_bundles(db)
+        if any(before.get(r["id"]) != r for r in rows) or any(
+                current.get(bid) != bundles.get(bid) for bid in bids):
+            raise ValueError("Task or bundle changed during review. Nothing saved. Retry.")
+        db.execute("UPDATE reminders SET info_b64=? WHERE id=?", (encoded, dest["id"]))
+        db.executemany("DELETE FROM reminders WHERE id=?", [(r["id"],) for r in sources])
+        finish_change(db, "edit info" if single else "merge", before)
+        stop_notifications([r["id"] for r in sources])
+    print(f"Updated #{ids[0]}. Undo with crast undo --last.")
+
 
 def main():
     if len(sys.argv) < 3:
@@ -1096,7 +1188,9 @@ def main():
         db = sqlite3.connect(path, timeout=5, isolation_level=None)
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys=ON")
-        if command == 'render-show':
+        if command in ('merge', 'edit-info'):
+            combine_notes(db, args, single=command == 'edit-info')
+        elif command == 'render-show':
             render_bundled_show(db, args[0] if args else 'active')
         elif command == 'bundle':
             bundle_command(db, args)

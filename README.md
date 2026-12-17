@@ -72,3 +72,15 @@ Windows and macOS ports are welcome. See [open issues](https://github.com/Jack-A
 Run `bash tests/smoke.sh` and `bash tests/notify.sh` from the repository. Both use temporary home directories. The second simulates desktop actions. Please also check notifications on a real desktop when changing them.
 
 [MIT license](LICENSE)
+
+## Merge tasks
+
+```bash
+crast merge 3 4 5
+crast merge 3 4 --edit
+crast edit 3 --info
+```
+
+The first ID keeps its title, status, bundle and schedule. Each other task's title, original date and notes are appended in order. Confirm with **y** to remove the source reminders and release their IDs. A paused destination stays paused. Use `crast undo --last` immediately to reverse the whole change.
+
+With `--edit`, review the combined notes before confirming. Use `edit ID --info` to edit notes separately. Both use a local temporary file and your VISUAL or EDITOR setting, defaulting to nano. Use a blocking editor, such as `EDITOR="code --wait"`. Decline the final prompt to discard edits. Ordinary edit preserves multiline notes.

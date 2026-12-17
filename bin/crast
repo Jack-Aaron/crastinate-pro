@@ -182,7 +182,8 @@ Crastinate Pro (crast) - local desktop reminders
 Usage:
   crast add "TASK" "WHEN" ["INFO"]
   crast show [all|paused|ID]
-  crast edit ID
+  crast edit ID [--info]
+  crast merge DEST SOURCE [SOURCE ...] [--edit]
   crast done ID
   crast undo [--last]
   crast punt [ID|--all]
@@ -197,6 +198,9 @@ Usage:
   crast --help
 
 Examples:
+  crast merge 3 4 5    # Keep 3 and append notes from 4 and 5
+  crast merge 3 4 --edit
+  crast edit 3 --info
   crast add "Call dentist" "3pm"
   crast add "Submit paperwork" "tomorrow 3pm"
   crast add "Check server" "2 hours from now"
@@ -522,7 +526,7 @@ cmd_edit() {
   }
 
   local row rid task64 info64 due status task info
-  local newtask newwhen newinfo newdue changed
+  local newtask newwhen newinfo newinfo64 newdue changed
 
   row=$(getrow "$1")
   [[ -n "$row" ]] || {
@@ -542,10 +546,16 @@ cmd_edit() {
       -p 'When: ' newwhen || return 1
   fi
 
-  read -e -i "$info" -p 'Info: ' newinfo || return 1
+  newinfo64="$info64"
+  if [[ "$info" == *$'\n'* || "$info" == *$'\r'* ]] || [[ "$(b64e "$info")" != "$info64" ]]; then
+    echo "Preserving multiline notes. Use crast edit $1 --info to change them."
+  else
+    read -e -i "$info" -p 'Info: ' newinfo || return 1
+    newinfo64="$(b64e "$(one_line "$newinfo")")"
+  fi
 
   newtask="$(one_line "$(trim "$newtask")")"
-  newinfo="$(one_line "$newinfo")"
+
 
   [[ -n "$newtask" ]] || {
     echo 'Error: empty task.' >&2
@@ -555,7 +565,7 @@ cmd_edit() {
   if [[ "$status" == paused ]]; then
     changed=$(crast_mutate edit "UPDATE reminders
        SET task_b64='$(b64e "$newtask")',
-           info_b64='$(b64e "$newinfo")'
+           info_b64='$newinfo64'
        WHERE id=$rid AND status='paused';
        SELECT changes();") || return 1
   else
@@ -566,7 +576,7 @@ cmd_edit() {
 
     changed=$(crast_mutate edit "UPDATE reminders
        SET task_b64='$(b64e "$newtask")',
-           info_b64='$(b64e "$newinfo")',
+           info_b64='$newinfo64',
            due_at=$newdue,
            status='pending',
            notified_at=NULL,
@@ -1018,7 +1028,14 @@ case "${1:---help}" in
     esac
     ;;
   unbund|unbundle) shift; need python3; exec python3 "$HOME/.local/bin/crast-local" "$DB" bundle unbund "$@" ;;
-  edit) shift; cmd_edit "$@" ;;
+  merge) shift; exec python3 "$HOME/.local/bin/crast-local" "$DB" merge "$@" ;;
+  edit)
+    shift
+    if [[ $# == 2 && "$2" == --info ]]; then
+      exec python3 "$HOME/.local/bin/crast-local" "$DB" edit-info "$1"
+    else
+      cmd_edit "$@"
+    fi ;;
   done) shift; cmd_done "$@" ;;
   undo|punt|spread) op="$1"; shift; need python3; exec python3 "$HOME/.local/bin/crast-local" "$DB" "$op" "$@" ;;
   snooze) shift; cmd_snooze "$@" ;;
