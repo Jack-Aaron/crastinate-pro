@@ -55,6 +55,10 @@ class CLI(Sandbox):
         help_text = self.crast("omg")
         self.assertEqual(self.crast(), help_text)
         self.assertIn(self.crast("pile", "help"), help_text)
+        self.assertEqual(self.crast("clump", "omg"),
+                         self.crast("clump", "help"))
+        self.assertIn("crast clump omg", help_text)
+        self.assertNotIn("crast clump help", help_text)
         self.crast("bad", code=2)
         self.crast("prob", " ", code=2)
         self.crast("prob", "bad", "not-a-date", code=2)
@@ -122,6 +126,19 @@ class CLI(Sandbox):
         self.assertEqual(self.rows(), [])
         self.crast("oops", "--last")
         self.assertEqual(len(self.rows()), 3)
+
+    def test_undo_restoration_ids(self):
+        self.crast("k", "Example task")
+        self.crast("nah", "1")
+        output = self.crast("oops", "--last")
+        self.assertIn("Undone: kill (1 reminder, 0 clumps).", output)
+        self.assertIn("Restored: #01 · Example task", output)
+
+        self.crast("clump", "create", "Example clump", "1")
+        self.crast("declump", "C1")
+        output = self.crast("oops", "--last")
+        self.assertIn("Restored: C1 · Example clump", output)
+        self.assertIn("Restored: #01 · Example task", output)
 
     def test_editor(self):
         editor = self.directory / "edit notes.py"

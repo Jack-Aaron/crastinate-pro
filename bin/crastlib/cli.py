@@ -236,7 +236,7 @@ def main():
     try:
         if command == "help":
             print(HELP + "\n\n" + CLUMPS)
-        elif command == "bundle" and (not args or args[0] in ("help", "-h", "--help")):
+        elif command == "bundle" and (not args or args[0] in ("omg", "help", "-h", "--help")):
             print(CLUMPS)
         elif command == "_parse-resume-date":
             if len(args) != 1:

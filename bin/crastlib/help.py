@@ -85,7 +85,7 @@ CLUMPS = """Clump commands:
   crast clump remove CLUMP_ID THING...
   crast clump rename CLUMP_ID "NEW_NAME"
   crast declump CLUMP_ID
-  crast clump help
+  crast clump omg
 
 Clump examples:
   crast clump create "Home Projects" 17 2 16

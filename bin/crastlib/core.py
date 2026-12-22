@@ -463,10 +463,12 @@ def undo_last(db):
                         if r.get("bundle_id") in suspended & changed_bids)
     stop_notifications(sorted(affected_ids))
 
+    nr = len(reminder_changes)
+    nc = len(bundle_changes)
     print(
         f'Undone: {row["command"]} '
-        f'({len(reminder_changes)} reminder(s), '
-        f'{len(bundle_changes)} clump(s)).'
+        f'({nr} {"reminder" if nr == 1 else "reminders"}, '
+        f'{nc} {"clump" if nc == 1 else "clumps"}).'
     )
 
     for change in reminder_changes:
@@ -475,10 +477,19 @@ def undo_last(db):
         if old is None:
             print(f'  Removed: {task_text(new)}')
         else:
+            number = old["display_id"]
+            prefix = f"#{number:02d} · " if number is not None else ""
             print(
-                f'  Restored: {task_text(old)} '
+                f'  Restored: {prefix}{task_text(old)} '
                 f'[{old["status"]}; {fmt(old["due_at"])}]'
             )
+
+    for change in bundle_changes:
+        old, new = change["before"], change["after"]
+        if old is None:
+            print(f'  Removed: C{new["id"]} · {new["name"]}')
+        else:
+            print(f'  Restored: C{old["id"]} · {old["name"]}')
 
 
 def undo(db, args):
