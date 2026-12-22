@@ -32,6 +32,26 @@ try {
         Copy-Item $source $runtime.FullName -Recurse -Force
     }
 
+    # Remove development tools and packages not needed by Crastinate Pro.
+    foreach ($item in @(
+        'Lib\site-packages',
+        'Lib\test',
+        'Lib\idlelib',
+        'Lib\ensurepip',
+        'Lib\turtledemo',
+        'Lib\pydoc_data',
+        'Lib\venv'
+    )) {
+        $path = Join-Path $runtime.FullName $item
+        if (Test-Path $path) {
+            Remove-Item $path -Recurse -Force
+        }
+    }
+
+    Get-ChildItem $runtime.FullName -Directory -Recurse -Filter '__pycache__' |
+        Sort-Object FullName -Descending |
+        Remove-Item -Recurse -Force
+
     Copy-Item bin/crastlib $stage -Recurse
     Copy-Item windows/cli.py $stage
     Copy-Item windows/worker.py $stage

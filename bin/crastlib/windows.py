@@ -35,10 +35,9 @@ try {
         $toast.Group = 'crast'
         if ($data.op -eq 'validate') { exit 0 }
         $notifier = $manager::CreateToastNotifier($id)
-        if ($notifier.Setting.ToString() -ne 'Enabled') { throw $notifier.Setting }
         $notifier.Show($toast)
     }
-} catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
+} catch { [Console]::Error.WriteLine(($_ | Format-List * -Force | Out-String)); exit 1 }
 """
 
 

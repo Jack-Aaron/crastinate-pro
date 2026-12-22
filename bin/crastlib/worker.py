@@ -1,5 +1,7 @@
 """Windowless Windows entry point. Never forward protocol input to the CLI."""
 from contextlib import contextmanager
+import ctypes
+import os
 import sys
 import time
 import traceback
@@ -25,6 +27,15 @@ def exclusive(directory, wait=False):
 
 
 def serve(directory):
+    if sys.platform == "win32" and not isolated():
+        session = ctypes.c_ulong()
+        if not ctypes.windll.kernel32.ProcessIdToSessionId(
+            os.getpid(), ctypes.byref(session)
+        ):
+            raise ctypes.WinError()
+        if session.value == 0:
+            return
+
     with exclusive(directory) as acquired:
         if not acquired:
             return
