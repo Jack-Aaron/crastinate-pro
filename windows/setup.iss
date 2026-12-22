@@ -1,7 +1,7 @@
 [Setup]
 AppId=Crastinate.Pro
 AppName=Crastinate Pro
-AppVersion=0.1.0
+AppVersion=0.3.0
 DefaultDirName={localappdata}\Programs\Crastinate Pro
 DisableDirPage=yes
 DisableProgramGroupPage=yes
