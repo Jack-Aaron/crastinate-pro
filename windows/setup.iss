@@ -12,30 +12,29 @@ ChangesEnvironment=yes
 ChangesAssociations=yes
 OutputDir=..\dist
 OutputBaseFilename=Crastinate-Pro-Setup
-UninstallDisplayIcon={app}\crast.exe
+UninstallDisplayIcon={app}\runtime\python.exe
 CloseApplications=no
 RestartApplications=no
 Compression=lzma2
 SolidCompression=yes
 
 [Files]
-Source: "..\dist\crast\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "..\LICENSE"; DestDir: "{app}"
+Source: "..\dist\crast-native\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{userprograms}\Crastinate Pro"; Filename: "{app}\crast-worker.exe"; Parameters: "start"; AppUserModelID: "Crastinate.Pro"; AppUserModelToastActivatorCLSID: "286943D9-8538-45A9-8509-9D022396A58B"
-Name: "{userstartup}\Crastinate Pro"; Filename: "{app}\crast-worker.exe"; Parameters: "start"
+Name: "{userprograms}\Crastinate Pro"; Filename: "{app}\runtime\pythonw.exe"; Parameters: """{app}\worker.py"" start"; AppUserModelID: "Crastinate.Pro"; AppUserModelToastActivatorCLSID: "286943D9-8538-45A9-8509-9D022396A58B"
+Name: "{userstartup}\Crastinate Pro"; Filename: "{app}\runtime\pythonw.exe"; Parameters: """{app}\worker.py"" start"
 
 [Registry]
 Root: HKCU; Subkey: "Software\Classes\crastinate-pro"; ValueType: string; ValueData: "URL:Crastinate Pro reminder"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\crastinate-pro"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
-Root: HKCU; Subkey: "Software\Classes\crastinate-pro\shell\open\command"; ValueType: string; ValueData: """{app}\crast-worker.exe"" activate ""%1"""
+Root: HKCU; Subkey: "Software\Classes\crastinate-pro\shell\open\command"; ValueType: string; ValueData: """{app}\runtime\pythonw.exe"" ""{app}\worker.py"" activate ""%1"""
 
 [Run]
-Filename: "{app}\crast-worker.exe"; Parameters: "start"; Flags: nowait
+Filename: "{app}\runtime\pythonw.exe"; Parameters: """{app}\worker.py"" start"; Flags: nowait
 
 [UninstallRun]
-Filename: "{app}\crast-worker.exe"; Parameters: "uninstall"; RunOnceId: "StopCrast"; Flags: waituntilterminated
+Filename: "{app}\runtime\pythonw.exe"; Parameters: """{app}\worker.py"" uninstall"; RunOnceId: "StopCrast"; Flags: waituntilterminated
 
 [Code]
 const
@@ -47,10 +46,10 @@ var
   Code: Integer;
 begin
   Result := '';
-  Worker := ExpandConstant('{app}\crast-worker.exe');
+  Worker := ExpandConstant('{app}\runtime\pythonw.exe');
   if RegKeyExists(HKCU, 'Software\Classes\crastinate-pro') then begin
     if not RegQueryStringValue(HKCU, 'Software\Classes\crastinate-pro\shell\open\command', '', Handler)
-       or (CompareText(Handler, '"' + Worker + '" activate "%1"') <> 0) then begin
+       or (CompareText(Handler, '"' + Worker + '" "' + ExpandConstant('{app}\worker.py') + '" activate "%1"') <> 0) then begin
       Result := 'The crastinate-pro protocol is already registered to another application.';
       exit;
     end;
@@ -60,7 +59,7 @@ begin
       Result := 'A different worker already exists in the target folder.';
       exit;
     end;
-    if not Exec(Worker, 'stop', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
+    if not Exec(Worker, '"' + ExpandConstant('{app}\worker.py') + '" stop', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
       Result := 'Could not stop the reminder worker. Close Crastinate Pro and retry.';
   end;
 end;

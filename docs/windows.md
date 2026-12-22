@@ -19,11 +19,10 @@ The same variables work on Linux with a temporary directory and `python3`. Linux
 Use a Windows x64 build machine with Python 3.12 including Tcl/Tk, and Inno Setup 6.3 or newer in its default location or on PATH. From the root of the checkout, in a development environment, run the following.
 
 ```powershell
-python -m pip install pyinstaller==6.16.0
 .\windows\build.ps1
 ```
 
-The workflow uses the same build. The output is `dist\Crastinate-Pro-Setup.exe`. PyInstaller bundles one directory with console and windowless entry points sharing a runtime. This avoids extracting a new runtime for each short CLI invocation. Inno Setup packages that directory into one per-user installer. A bare copy of the executable lacks its runtime, shortcuts and toast registration. Signing and publication are separate release steps.
+The workflow uses the same build. The output is `dist\Crastinate-Pro-Setup.exe`. The build stages the standard CPython 3.12 runtime, including Tcl/Tk, alongside the application source and command launcher. The CLI uses python.exe and the background worker uses pythonw.exe. Inno Setup packages that directory into one per-user installer. Copying the command launcher alone does not install its runtime, shortcuts or toast registration. Signing and publication are separate release steps.
 
 ## How delivery works
 

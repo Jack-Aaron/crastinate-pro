@@ -28,18 +28,18 @@ try {
     if (@($userPath.Split(';') | Where-Object { $_ -eq $dest }).Count -ne 1) { throw 'Invalid user PATH' }
     $env:Path = "$userPath;$env:Path"
     if (!(Test-Path $startup) -or !(Test-Path "$scheme\shell\open\command")) { throw 'Registration missing' }
-    if ((Get-Command crast.exe).Source -ne "$dest\crast.exe") { throw 'Wrong executable' }
+    if ((Get-Command crast.cmd).Source -ne "$dest\crast.cmd") { throw 'Wrong executable' }
     crast prob 'PowerShell & spaces' 'tomorrow 10am'
     if ($LASTEXITCODE) { throw 'PowerShell add failed' }
     $out = cmd.exe /d /c "crast what 1"
     if ($LASTEXITCODE -or ($out -join ' ') -notmatch 'PowerShell & spaces') { throw 'cmd.exe lookup failed' }
     crast later 1
-    if ($LASTEXITCODE) { throw 'Frozen file lock failed' }
+    if ($LASTEXITCODE) { throw 'Installed file lock failed' }
     crast oops --last
-    if ($LASTEXITCODE) { throw 'Frozen undo failed' }
+    if ($LASTEXITCODE) { throw 'Installed undo failed' }
 } finally {
     Invoke-SetupProgram "$dest\unins000.exe"
 }
-if ((Test-Path "$dest\crast.exe") -or (Test-Path $startup) -or (Test-Path $scheme)) { throw 'Incomplete removal' }
+if ((Test-Path "$dest\crast.cmd") -or (Test-Path $startup) -or (Test-Path $scheme)) { throw 'Incomplete removal' }
 if ([Environment]::GetEnvironmentVariable('Path', 'User') -ne $original) { throw 'User PATH changed' }
 if (!(Test-Path "$env:CRAST_TEST_DIR\crast.db")) { throw 'Data removed' }
