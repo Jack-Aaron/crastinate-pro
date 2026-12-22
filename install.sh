@@ -8,7 +8,7 @@ case "${1:-}" in
 esac
 need=(bash python3 date base64 flock)
 if [[ $# == 0 ]]; then
-  need+=(systemctl loginctl gdbus busctl zenity notify-send stdbuf timeout)
+  need+=(systemctl loginctl gdbus busctl zenity notify-send timeout)
 fi
 for cmd in "${need[@]}"; do
   command -v "$cmd" >/dev/null || { echo "Missing: $cmd. See README." >&2; exit 1; }
@@ -16,8 +16,10 @@ done
 python3 -c 'import sqlite3, fcntl, sys; assert sys.version_info >= (3,10), "Python 3.10+ required"'
 date -d tomorrow +%s >/dev/null
 if [[ $# == 0 ]]; then
-  help_text=$(notify-send --help)
-  [[ $help_text == *--action* && $help_text == *--print-id* ]] || { echo 'Update libnotify-bin for notification actions.' >&2; exit 1; }
+  python3 -c 'from gi.repository import Gio, GLib' || {
+    echo 'Desktop notifications require PyGObject (python3-gi).' >&2
+    exit 1
+  }
   systemctl --user show-environment >/dev/null
 fi
 dest="$HOME/.local/bin"
@@ -33,7 +35,7 @@ if [[ $# == 0 ]]; then
   systemctl --user daemon-reload
   systemctl --user enable --now crast.timer
 fi
-echo 'Installed. Try crast help'
+echo 'Installed. Try crast omg'
 case ":$PATH:" in
   *":$dest:"*) ;;
   *) echo 'For this shell, run: export PATH="$HOME/.local/bin:$PATH"' ;;

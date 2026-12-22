@@ -24,6 +24,8 @@ def task_text(row):
 
 
 def fmt(epoch):
+    if epoch == 0:
+        return "Whenever"
     return dt.datetime.fromtimestamp(epoch).strftime('%b %d %H:%M')
 
 
@@ -250,7 +252,7 @@ def spread_plan(rows, now):
 
 def spread(db, args):
     if args not in ([], ['--apply']):
-        raise ValueError('Usage: crast spread [--apply]')
+        raise ValueError('Usage: crast bruh [--apply]')
     apply = bool(args)
     # Preview reads one consistent snapshot; apply recomputes under a write lock.
     if apply:
@@ -278,9 +280,9 @@ def spread(db, args):
         delay = (chosen - row['due_at']) // 60
         print(f'  #{row["display_id"]:02d}  {show_time(row["due_at"])} -> {show_time(chosen)} (+{delay}m)  {task_text(row)}')
     if not apply:
-        print('No reminders changed. Run crast spread --apply to recompute and apply.')
+        print('No reminders changed. Run crast bruh --apply to recompute and apply.')
     else:
-        print('Run crast undo --last to restore the previous schedule.')
+        print('Run crast oops --last to restore the previous schedule.')
 
 
 def compatible(current, expected):
@@ -358,8 +360,8 @@ def undo_last(db):
             and current[rid].get("bundle_id") is not None
         ):
             raise ValueError(
-                "Reminder now belongs to a bundle; "
-                "remove it from the bundle before undoing its creation."
+                "Reminder now belongs to a clump; "
+                "remove it from the clump before undoing its creation."
             )
 
     # Validate bundle states.
@@ -376,7 +378,7 @@ def undo_last(db):
 
         if actual != expected:
             raise ValueError(
-                f"Bundle B{bid} changed; nothing undone."
+                f"Clump C{bid} changed; nothing undone."
             )
 
     # Check for display-ID collisions.
@@ -471,7 +473,7 @@ def undo_last(db):
 
             if remaining:
                 raise ValueError(
-                    f"Bundle B{new['id']} has additional members; "
+                    f"Clump C{new['id']} has additional members; "
                     "nothing undone."
                 )
 
@@ -504,7 +506,7 @@ def undo_last(db):
     print(
         f'Undone: {row["command"]} '
         f'({len(reminder_changes)} reminder(s), '
-        f'{len(bundle_changes)} bundle(s)).'
+        f'{len(bundle_changes)} clump(s)).'
     )
 
     for change in reminder_changes:
@@ -524,7 +526,7 @@ def undo(db, args):
         with notification_gate(db):
             return undo_last(db)
     if args:
-        raise ValueError('Usage: crast undo [--last]')
+        raise ValueError('Usage: crast oops [--last]')
     rows = db.execute("SELECT * FROM reminders WHERE status='completed' ORDER BY completed_at DESC, id DESC LIMIT 20").fetchall()
     if not rows:
         print('No completed reminders to restore.')
@@ -556,14 +558,14 @@ def undo(db, args):
     # A previously completed reminder can still have a notification worker.
     # Stop it before making this reminder eligible for notifications again.
     stop_notifications([chosen['id']])
-    db.execute("UPDATE reminders SET status='pending', display_id=?, notified_at=NULL, completed_at=NULL WHERE id=? AND status='completed'", (slot, chosen['id']))
+    db.execute("UPDATE reminders SET status=CASE WHEN due_at=0 THEN 'whenever' ELSE 'pending' END, display_id=?, notified_at=NULL, completed_at=NULL WHERE id=? AND status='completed'", (slot, chosen['id']))
     finish_change(db, 'undo completion', before)
     print(f'Restored #{slot}: {task_text(chosen)}\nWhen: {fmt(chosen["due_at"])}')
 
 
 def punt(db, args):
     if len(args) > 1 or (args and args[0] != '--all' and (not args[0].isascii() or not args[0].isdecimal() or not 0 < int(args[0]) < 2**63)):
-        raise ValueError('Usage: crast punt [ID|--all]')
+        raise ValueError('Usage: crast punt [THING|--all]')
     before = start_change(db)
     today = dt.date.today()
     tomorrow = today + dt.timedelta(days=1)
@@ -608,12 +610,12 @@ def notification_gate(db):
 
 
 def get_bundle_id(args):
-    if (len(args) != 1 or not args[0].upper().startswith("B")
+    if (len(args) != 1 or not args[0].upper().startswith(("B", "C"))
             or not args[0][1:].isascii() or not args[0][1:].isdigit()):
-        raise ValueError("Usage: crast pause|resume BUNDLE_ID")
+        raise ValueError("Usage: crast later|ugh CLUMP_ID")
     bid = int(args[0][1:])
     if not 0 < bid < 2**63:
-        raise ValueError("Invalid bundle ID.")
+        raise ValueError("Invalid clump ID.")
     return bid
 
 
@@ -628,15 +630,15 @@ def bundle_pause(db, args):
         bundles = snapshot_bundles(db)
         bundle = bundles.get(bid)
         if bundle is None:
-            raise ValueError(f"Bundle B{bid} does not exist.")
+            raise ValueError(f"Clump C{bid} does not exist.")
         if bundle["paused"]:
             db.rollback()
-            print(f"B{bid} is already suspended.")
+            print(f"C{bid} is already suspended.")
             return
         db.execute("UPDATE bundles SET paused=1 WHERE id=?", (bid,))
         finish_change(db, "bundle pause", before, bundles)
         stop_notifications(sorted(members_of(before, bid)))
-    print(f'Suspended B{bid}: {bundle["name"]}.')
+    print(f'Suspended C{bid}: {bundle["name"]}.')
 
 
 def parse_resume_date(spec):
@@ -663,11 +665,11 @@ def bundle_resume(db, args):
     members = members_of(snapshot(db), bid)
     db.commit()
     if bundle is None or not bundle["paused"]:
-        raise ValueError(f"B{bid} is not suspended.")
+        raise ValueError(f"C{bid} is not suspended.")
     active = sorted((r for r in members.values() if r["status"] in ACTIVE),
                     key=lambda r: (r["due_at"], r["id"]))
     proposed = {r["id"]: r["due_at"] for r in active}
-    print(f'Resuming B{bid}: {bundle["name"]}')
+    print(f'Resuming C{bid}: {bundle["name"]}')
     try:
         while True:
             for row in active:
@@ -692,7 +694,7 @@ def bundle_resume(db, args):
                 epoch = proposed[row["id"]]
                 label = "keeping" if epoch == row["due_at"] else "rescheduling"
                 print(f'  #{row["display_id"]} {task_text(row)} — {fmt(epoch)} ({label})')
-            answer = input("Resume bundle? [Y/n]: ").strip().lower()
+            answer = input("Resume clump? [Y/n]: ").strip().lower()
             if answer not in ("", "y", "yes"):
                 print("Cancelled; nothing changed.")
                 return
@@ -700,7 +702,7 @@ def bundle_resume(db, args):
                 before = start_change(db)
                 bundles = snapshot_bundles(db)
                 if bundles.get(bid) != bundle or members_of(before, bid) != members:
-                    raise ValueError("Bundle or reminders changed while prompting; nothing resumed. Retry.")
+                    raise ValueError("Clump or reminders changed while prompting; nothing resumed. Retry.")
                 # Dates may have expired during the prompts/confirmation. Ask again.
                 if any(epoch <= int(time.time()) for epoch in proposed.values()):
                     db.rollback()
@@ -714,7 +716,7 @@ def bundle_resume(db, args):
                 db.execute("UPDATE bundles SET paused=0 WHERE id=?", (bid,))
                 finish_change(db, "bundle resume", before, bundles)
             changed = sum(proposed[r["id"]] != r["due_at"] for r in active)
-            print(f'Resumed B{bid}: {bundle["name"]} ({changed} rescheduled).')
+            print(f'Resumed C{bid}: {bundle["name"]} ({changed} rescheduled).')
             return
     except (EOFError, KeyboardInterrupt):
         print("\nCancelled; nothing changed.")
@@ -736,14 +738,14 @@ def bundle_command(db, args):
     loader.exec_module(bundles)
 
     if not args:
-        raise ValueError("Usage: crast bundle COMMAND [ARGS...]")
+        raise ValueError("Usage: crast clump COMMAND [ARGS...]")
 
     operation, *arguments = args
 
     if operation in ("list", "show"):
         if operation == "list":
             if arguments:
-                raise ValueError("Usage: crast bundle list")
+                raise ValueError("Usage: crast clump list")
             bundles.list_bundles(db)
         else:
             bundles.show(db, arguments)
@@ -758,7 +760,7 @@ def bundle_command(db, args):
     }
 
     if operation not in actions:
-        raise ValueError(f"Unknown bundle operation: {operation}")
+        raise ValueError(f"Unknown clump operation: {operation}")
 
     with notification_gate(db):
         before = start_change(db)
@@ -778,8 +780,8 @@ def render_bundled_show(db, mode):
     import sys
     from collections import defaultdict
 
-    if mode not in ("active", "all", "paused"):
-        raise ValueError("Usage: crast show [all|paused|ID]")
+    if mode not in ("active", "all", "paused", "whenever"):
+        raise ValueError("Usage: crast what [all|paused|whenever|THING]")
 
     now = int(time.time())
     color = (
@@ -793,12 +795,13 @@ def render_bundled_show(db, mode):
     PURPLE = "\033[38;5;183m" if color else ""
     DEFAULT = "\033[39m" if color else ""
     STATUS_COLORS = {
-        "overdue": "\033[38;2;255;105;105m",
-        "due": "\033[38;2;255;105;105m",
-        "active": "\033[38;2;250;218;125m",
-        "paused": "\033[38;2;240;138;48m",
-        "suspended": "\033[38;2;240;138;48m",
-        "completed": "\033[38;2;170;170;170m",
+        "panic": "\033[38;2;255;105;105m",
+        "now": "\033[38;2;255;105;105m",
+        "finna": "\033[38;2;250;218;125m",
+        "whenever": "\033[38;2;130;170;210m",
+        "not now": "\033[38;2;240;138;48m",
+        "can't even": "\033[38;2;240;138;48m",
+        "noice": "\033[38;2;170;170;170m",
     } if color else {}
     GRAY = "\033[38;5;245m" if color else ""
     BOLD = "\033[1m" if color else ""
@@ -814,9 +817,13 @@ def render_bundled_show(db, mode):
     def display_status(row):
         status = row["status"]
         if status == "pending":
-            return "due" if row["due_at"] <= now else "active"
+            return "now" if row["due_at"] <= now else "finna"
         if status == "notified":
-            return "overdue"
+            return "panic"
+        if status == "paused":
+            return "not now"
+        if status == "completed":
+            return "noice"
         return status
 
     def date_time(epoch, relative=False):
@@ -850,7 +857,13 @@ def render_bundled_show(db, mode):
     elif mode == "paused":
         reminders = [
             row for row in reminders
-            if row["status"] == "paused" or (row["bundle_id"] in paused_bids and row["status"] != "completed")
+            if row["status"] == "paused" or (row["bundle_id"] in paused_bids and row["status"] in ACTIVE)
+        ]
+
+    elif mode == "whenever":
+        reminders = [
+            row for row in reminders
+            if row["status"] == "whenever"
         ]
 
     bundles = {
@@ -867,13 +880,16 @@ def render_bundled_show(db, mode):
         else:
             grouped[row["bundle_id"]].append(row)
 
-    for bid in paused_bids:
-        grouped.setdefault(bid, [])
+    if mode != "whenever":
+        for bid in paused_bids:
+            grouped.setdefault(bid, [])
 
     def chronological(row):
-        return row["due_at"], row["id"]
+        return row["due_at"] or float("inf"), row["id"]
 
     def status_group(row):
+        if row["status"] == "whenever":
+            return 3
         if row["status"] == "paused":
             return 2
         if row["status"] == "completed":
@@ -889,7 +905,7 @@ def render_bundled_show(db, mode):
         members.sort(key=chronological)
 
         if bid in paused_bids:
-            section = 3
+            section = 4
             relevant = [
                 row for row in members
                 if row["status"] != "completed"
@@ -910,6 +926,9 @@ def render_bundled_show(db, mode):
             elif paused:
                 section = 2
                 relevant = paused
+            elif any(row["status"] == "whenever" for row in members):
+                section = 3
+                relevant = [row for row in members if row["status"] == "whenever"]
             else:
                 section = 1
                 relevant = members
@@ -939,14 +958,14 @@ def render_bundled_show(db, mode):
     suspended_section = False
     for _, kind, identifier, members in blocks:
         if kind == 0 and identifier in paused_bids and not suspended_section:
-            rendered.append({"kind": "section", "task": "SUSPENDED BUNDLES"})
+            rendered.append({"kind": "section", "task": "CAN'T EVEN"})
             suspended_section = True
         if kind == 0:
             rendered.append({
                 "kind": "bundle",
-                "id": f"B{identifier}",
-                "status": "suspended" if identifier in paused_bids else "",
-                "task": bundles.get(identifier, f"Bundle B{identifier}"),
+                "id": f"C{identifier}",
+                "status": "can't even" if identifier in paused_bids else "",
+                "task": bundles.get(identifier, f"Clump C{identifier}"),
                 "when": "",
                 "connector": ""
             })
@@ -955,14 +974,18 @@ def render_bundled_show(db, mode):
 
         for index, row in enumerate(members):
             epoch = row["due_at"]
-            current_date = dt.datetime.fromtimestamp(epoch).date()
-
-            if kind == 0 and current_date == previous_date:
-                when = time_only(epoch)
+            if epoch == 0:
+                when = "—"
+                previous_date = None
             else:
-                when = date_time(epoch, display_status(row) == "active" and row["bundle_id"] not in paused_bids)
+                current_date = dt.datetime.fromtimestamp(epoch).date()
 
-            previous_date = current_date
+                if kind == 0 and current_date == previous_date:
+                    when = time_only(epoch)
+                else:
+                    when = date_time(epoch, display_status(row) == "finna" and row["bundle_id"] not in paused_bids)
+
+                previous_date = current_date
 
             display_id = row["display_id"]
             display_id = (
@@ -980,7 +1003,7 @@ def render_bundled_show(db, mode):
             rendered.append({
                 "kind": "task",
                 "id": display_id,
-                "status": "suspended" if row["bundle_id"] in paused_bids and row["status"] in ACTIVE else display_status(row),
+                "status": "can't even" if row["bundle_id"] in paused_bids and row["status"] in ACTIVE else display_status(row),
                 "task": decode(row["task_b64"]),
                 "when": when,
                 "connector": connector
@@ -995,8 +1018,8 @@ def render_bundled_show(db, mode):
 
     display_task_width = task_width + 3
     print(
-        f"{'ID':<5} {'STATUS':<11} "
-        f"{'TASK':<{display_task_width}}  WHEN"
+        f"{'THING':<5} {'STATUS':<11} "
+        f"{'TASKS':<{display_task_width}}  WHEN"
     )
     print(
         f"{'-'*5} {'-'*11} "
@@ -1079,11 +1102,11 @@ def render_bundled_show(db, mode):
             "────────────────────────"
         )
         print(
-            f"{PURPLE}add · show · bundle · unbundle · merge · edit · snooze · "
-            f"punt · spread{RESET}"
+            f"{PURPLE}prob · k · what · clump · declump · nacho · hmm · snooze"
+            f"{RESET}"
         )
         print(
-            f"{PURPLE}pause · resume · done · undo · kill · help"
+            f"{PURPLE}punt · bruh · later · ugh · noice · oops · nah · omg"
             f"{RESET}"
         )
 
@@ -1105,13 +1128,47 @@ def edit_notes(text):
         return result
 
 
+def discard_tasks(db, args):
+    if not args or not all(
+            value.isascii() and value.isdecimal() for value in args):
+        raise ValueError("Usage: crast nah THING [THING...]")
+
+    ids = list(map(int, args))
+    if min(ids) < 1 or len(set(ids)) != len(ids):
+        raise ValueError("Use distinct positive task IDs.")
+
+    with notification_gate(db):
+        before = start_change(db)
+        by_slot = {
+            r["display_id"]: r for r in before.values()
+            if r["status"] != "completed"
+        }
+
+        for slot in ids:
+            if slot not in by_slot:
+                raise ValueError(f"Task #{slot} not found.")
+
+        rows = [by_slot[slot] for slot in ids]
+
+        db.executemany(
+            "DELETE FROM reminders WHERE id=?",
+            [(r["id"],) for r in rows]
+        )
+
+        finish_change(db, "kill", before)
+        stop_notifications([r["id"] for r in rows])
+
+    for row in rows:
+        print(f'Discarded #{row["display_id"]}: {task_text(row)}')
+
+
 def combine_notes(db, args, single=False):
     edit = single or args[-1:] == ["--edit"]
     if edit and not single:
         args = args[:-1]
     if (len(args) != 1 if single else len(args) < 2) or not all(
             value.isascii() and value.isdecimal() for value in args):
-        raise ValueError("Usage: crast edit ID --info | crast merge DEST SOURCE [SOURCE ...] [--edit]")
+        raise ValueError("Usage: crast hmm THING --info | crast nacho DEST SOURCE [SOURCE ...] [--edit]")
     ids = list(map(int, args))
     if min(ids) < 1 or len(set(ids)) != len(ids):
         raise ValueError("Use distinct positive task IDs.")
@@ -1132,12 +1189,14 @@ def combine_notes(db, args, single=False):
         return "" if value == "-" else base64.b64decode(value, validate=True).decode("utf-8")
 
     def schedule(row):
+        if row["due_at"] == 0:
+            return "Whenever"
         return dt.datetime.fromtimestamp(row["due_at"]).strftime("%Y-%m-%d %H:%M")
 
     for index, row in enumerate(rows):
         role = "Editing" if single else ("Absorb" if index else "Keep")
         bid = row["bundle_id"]
-        group = f' B{bid} {bundles[bid]["name"]}' if bid is not None else ""
+        group = f' C{bid} {bundles[bid]["name"]}' if bid is not None else ""
         if bid is not None and bundles[bid]["paused"]:
             group += " (suspended)"
         print(f'{role} #{row["display_id"]}: {task_text(row)} | {schedule(row)} | {row["status"]}{group}')
@@ -1155,7 +1214,7 @@ def combine_notes(db, args, single=False):
             print("No changes.")
             return
         if sources:
-            print("Only the first task keeps its schedule and ID. Source reminders will be removed.")
+            print("Only the first thing keeps its schedule and number. Source reminders will be removed.")
         if not text:
             print("Warning: the resulting notes are empty.")
         if input("Save changes? [y/N] ").strip().lower() not in ("y", "yes"):
@@ -1171,18 +1230,144 @@ def combine_notes(db, args, single=False):
         current = snapshot_bundles(db)
         if any(before.get(r["id"]) != r for r in rows) or any(
                 current.get(bid) != bundles.get(bid) for bid in bids):
-            raise ValueError("Task or bundle changed during review. Nothing saved. Retry.")
+            raise ValueError("Task or clump changed during review. Nothing saved. Retry.")
         db.execute("UPDATE reminders SET info_b64=? WHERE id=?", (encoded, dest["id"]))
         db.executemany("DELETE FROM reminders WHERE id=?", [(r["id"],) for r in sources])
         finish_change(db, "edit info" if single else "merge", before)
         stop_notifications([r["id"] for r in sources])
-    print(f"Updated #{ids[0]}. Undo with crast undo --last.")
+    print(f"Updated #{ids[0]}. Undo with crast oops --last.")
+
+
+
+def desktop_notify(args):
+    """Send a desktop notification and return its ID and selected action."""
+    if len(args) != 3:
+        raise ValueError("Expected urgency, title and body.")
+
+    from gi.repository import Gio, GLib
+
+    urgency, title, body = args
+    service = "org.freedesktop.Notifications"
+    object_path = "/org/freedesktop/Notifications"
+    interface = service
+
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    loop = GLib.MainLoop()
+
+    def call(method, parameters=None):
+        return bus.call_sync(
+            service, object_path, interface, method,
+            parameters, None, Gio.DBusCallFlags.NONE,
+            10000, None
+        )
+
+    owner = bus.call_sync(
+        "org.freedesktop.DBus",
+        "/org/freedesktop/DBus",
+        "org.freedesktop.DBus",
+        "GetNameOwner",
+        GLib.Variant("(s)", (service,)),
+        GLib.VariantType.new("(s)"),
+        Gio.DBusCallFlags.NONE,
+        10000, None
+    ).unpack()[0]
+
+    capabilities = call("GetCapabilities").unpack()[0]
+    interactive = "actions" in capabilities
+
+    actions = [
+        "details", "deets",
+        "snooze", "snooze",
+        "done", "noice",
+    ] if interactive else []
+
+    state = {"id": None, "action": "", "closed": False}
+
+    def signal_received(connection, sender, path, iface,
+                        signal, parameters, user_data):
+        values = parameters.unpack()
+        if values[0] != state["id"]:
+            return
+
+        if signal == "ActionInvoked":
+            if values[1] in ("details", "snooze", "done"):
+                state["action"] = values[1]
+                loop.quit()
+        elif signal == "NotificationClosed":
+            state["closed"] = True
+            loop.quit()
+
+    def owner_changed(connection, sender, path, iface,
+                      signal, parameters, user_data):
+        name, old_owner, new_owner = parameters.unpack()
+        if old_owner == owner and new_owner != owner:
+            state["closed"] = True
+            loop.quit()
+
+    subscription = bus.signal_subscribe(
+        owner, interface, None, object_path, None,
+        Gio.DBusSignalFlags.NONE, signal_received, None
+    )
+
+    owner_subscription = bus.signal_subscribe(
+        "org.freedesktop.DBus",
+        "org.freedesktop.DBus",
+        "NameOwnerChanged",
+        "/org/freedesktop/DBus",
+        service,
+        Gio.DBusSignalFlags.NONE,
+        owner_changed, None
+    )
+
+    hints = {
+        "urgency": GLib.Variant(
+            "y", {"low": 0, "normal": 1, "critical": 2}[urgency]
+        )
+    }
+
+    try:
+        state["id"] = call(
+            "Notify",
+            GLib.Variant(
+                "(susssasa{sv}i)",
+                (
+                    "Crastinate Pro",
+                    0,
+                    "appointment-soon",
+                    GLib.markup_escape_text(title),
+                    GLib.markup_escape_text(body),
+                    actions,
+                    hints,
+                    -1,
+                )
+            )
+        ).unpack()[0]
+
+        print(state["id"], flush=True)
+
+        if interactive and not state["closed"]:
+            loop.run()
+
+        print(state["action"], flush=True)
+
+    finally:
+        bus.signal_unsubscribe(subscription)
+        bus.signal_unsubscribe(owner_subscription)
 
 
 def main():
     if len(sys.argv) < 3:
         return 2
     path, command, *args = sys.argv[1:]
+
+    if command == "desktop-notify":
+        try:
+            desktop_notify(args)
+            return 0
+        except Exception as e:
+            print(f"Notification error: {e}", file=sys.stderr)
+            return 1
+
     db = None
     try:
         db = sqlite3.connect(path, timeout=5, isolation_level=None)
@@ -1206,6 +1391,8 @@ def main():
             smart_snooze(db,args)
         elif command == 'spread':
             spread(db,args)
+        elif command == 'discard':
+            discard_tasks(db, args)
         elif command == 'mutate':
             mutate(db,args)
         else:

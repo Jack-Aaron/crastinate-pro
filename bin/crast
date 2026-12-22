@@ -172,52 +172,89 @@ CRAST_SCHEMA
 b64e() { [[ -n "$1" ]] && printf '%s' "$1" | base64 -w0 || printf -- '-'; }
 b64d() { [[ "$1" != '-' && -n "$1" ]] && printf '%s' "$1" | base64 -d 2>/dev/null || true; }
 one_line() { local s="$1"; s="${s//$'\t'/ }"; s="${s//$'\r'/ }"; s="${s//$'\n'/ }"; printf '%s' "$s"; }
-fmt() { date -d "@$1" '+%a %b %d, %Y %H:%M'; }
-fmt_short() { date -d "@$1" '+%b %d %H:%M'; }
+fmt() { if [[ "$1" == 0 ]]; then printf "Whenever"; return; fi; date -d "@$1" '+%a %b %d, %Y %H:%M'; }
+fmt_short() { if [[ "$1" == 0 ]]; then printf "Whenever"; return; fi; date -d "@$1" '+%b %d %H:%M'; }
 
 usage() {
 cat <<'EOF2'
 Crastinate Pro (crast) - local desktop reminders
 
 Usage:
-  crast add "TASK" "WHEN" ["INFO"]
-  crast show [all|paused|ID]
-  crast edit ID [--info]
-  crast merge DEST SOURCE [SOURCE ...] [--edit]
-  crast done ID
-  crast undo [--last]
-  crast punt [ID|--all]
-  crast spread [--apply]
-  crast snooze ID [DURATION] [--exact]
-  crast pause ID|BUNDLE_ID
-  crast resume ID ["WHEN"]
-  crast resume BUNDLE_ID
-  crast kill ID
-  crast bundle COMMAND [ARGS...]
-  crast unbundle BUNDLE_ID
-  crast --help
+  crast prob "TASK" ["WHEN" ["INFO"]]
+  crast k "TASK" ["INFO"]
+  crast what [all|paused|whenever|THING]
+  crast hmm THING [--info]
+  crast nacho DEST SOURCE [SOURCE ...] [--edit]
+  crast noice THING
+  crast oops [--last]
+  crast punt [THING|--all]
+  crast bruh [--apply]
+  crast snooze THING [DURATION] [--exact]
+  crast later THING|CLUMP_ID
+  crast ugh THING ["WHEN"]
+  crast ugh CLUMP_ID
+  crast nah THING [THING...]
+  crast clump COMMAND [ARGS...]
+  crast declump CLUMP_ID
+  crast omg
+
+Existing conventional commands remain supported as aliases.
+Omitting WHEN or specifying "whenever" creates an unscheduled task.
+
+What does any of this mean?
+
+  prob     Add a task, with or without a scheduled date.
+  k        Add an unscheduled task (shorthand for prob).
+  what     See everything you should be doing.
+  hmm      Edit a task or its notes.
+  nacho    Merge multiple tasks into one.
+  noice    Mark a task complete.
+  oops     Undo an action.
+  punt     Push tasks to tomorrow.
+  bruh     Redistribute crowded reminder times.
+  snooze   Postpone a reminder.
+  later    Suspend a task or clump indefinitely.
+  ugh      Resume or schedule a task or clump.
+  nah      Discard one or more tasks.
+  clump    Create and manage clumps of tasks.
+  declump  Dissolve a clump without losing its tasks.
+  omg      Display this help.
+
+What do the statuses mean?
+
+  finna       Scheduled for the future.
+  now         Due, but not yet notified.
+  panic       Due and notification delivered.
+  not now     Individually suspended.
+  whenever    No scheduled date.
+  can't even  Suspended clump or active member.
+  noice       Completed.
 
 Examples:
-  crast merge 3 4 5    # Keep 3 and append notes from 4 and 5
-  crast merge 3 4 --edit
-  crast edit 3 --info
-  crast add "Call dentist" "3pm"
-  crast add "Submit paperwork" "tomorrow 3pm"
-  crast add "Check server" "2 hours from now"
-  crast add "Call insurance" "next friday 3pm" "Have claim number ready."
+  crast k "Clean garage"
+  crast k "Call dentist" "Ask about insurance"
+  crast prob "Organize photos" whenever
+  crast what whenever
+  crast nacho 3 4 5    # Keep 3 and append notes from 4 and 5
+  crast nacho 3 4 --edit
+  crast hmm 3 --info
+  crast prob "Call dentist" "3pm"
+  crast prob "Submit paperwork" "tomorrow 3pm"
+  crast prob "Check server" "2 hours from now"
+  crast prob "Call insurance" "next friday 3pm" "Have claim number ready."
   crast snooze 12 30m
   crast snooze 12 2h
-  crast pause 12
-  crast undo
-  crast undo --last
+  crast later 12
+  crast oops
+  crast oops --last
   crast punt
   crast punt 12
   crast punt --all
-  crast spread
-  crast spread --apply
-  crast resume 12 "tomorrow 9am"
-  crast show paused
-  crast show 12
+  crast bruh
+  crast bruh --apply
+  crast ugh 12 "tomorrow 9am"
+  crast what paused
+  crast what 12
 EOF2
   printf '\n'
   bundle_usage
@@ -225,29 +262,28 @@ EOF2
 
 bundle_usage() {
 cat <<'BUNDLE_HELP'
-Bundle commands:
-  crast bundle create "NAME" [ID...]
-  crast bundle list
-  crast bundle show BUNDLE_ID
-  crast bundle add BUNDLE_ID ID...
-  crast bundle remove BUNDLE_ID ID...
-  crast bundle rename BUNDLE_ID "NEW_NAME"
-  crast unbundle BUNDLE_ID
-  crast bundle help
+Clump commands:
+  crast clump create "NAME" [THING...]
+  crast clump list
+  crast clump show CLUMP_ID
+  crast clump add CLUMP_ID THING...
+  crast clump remove CLUMP_ID THING...
+  crast clump rename CLUMP_ID "NEW_NAME"
+  crast declump CLUMP_ID
+  crast clump help
 
-Bundle examples:
-  crast bundle create "Home Projects" 17 2 16
-  crast bundle list
-  crast bundle show B1
-  crast bundle add B1 12
-  crast bundle remove B1 12
-  crast bundle rename B1 "House Projects"
-  crast pause B1
-  crast resume B1
-  crast unbundle B1
+Clump examples:
+  crast clump create "Home Projects" 17 2 16
+  crast clump list
+  crast clump show C1
+  crast clump add C1 12
+  crast clump remove C1 12
+  crast clump rename C1 "House Projects"
+  crast later C1
+  crast ugh C1
+  crast declump C1
 
-Unbundling preserves the reminders.
-The shorter "unbund" command is also supported.
+Declumping preserves the tasks.
 BUNDLE_HELP
 }
 
@@ -290,24 +326,38 @@ crast_mutate() {
 }
 
 cmd_add() {
-  [[ $# -ge 2 && $# -le 3 ]] || { echo 'Usage: crast add "TASK" "WHEN" ["INFO"]' >&2; return 2; }
-  local task info due rc id now
+  [[ $# -ge 1 && $# -le 3 ]] || { echo 'Usage: crast prob "TASK" ["WHEN" ["INFO"]]' >&2; return 2; }
+  local task info due rc id now spec status=pending
   task="$(one_line "$(trim "$1")")"; info="$(one_line "${3:-}")"
   [[ -n "$task" ]] || { echo 'Error: empty task.' >&2; return 2; }
-  due="$(parse_when "$2")"; rc=$?
-  (( rc == 0 )) || { (( rc == 2 )) && echo 'Error: that time is in the past.' >&2 || echo "Error: could not understand: $2" >&2; return 2; }
+  spec="$(trim "${2-whenever}")"
+  if [[ "${spec,,}" == whenever ]]; then
+    due=0
+    status=whenever
+  else
+    due="$(parse_when "$spec")"; rc=$?
+    (( rc == 0 )) || { (( rc == 2 )) && echo 'Error: that time is in the past.' >&2 || echo "Error: could not understand: $spec" >&2; return 2; }
+  fi
   now=$(date +%s)
   id=$(crast_mutate add "WITH RECURSIVE slots(n) AS (
        SELECT 1 UNION ALL SELECT n+1 FROM slots
        WHERE EXISTS (SELECT 1 FROM reminders WHERE display_id=n)
-     ) INSERT INTO reminders(task_b64,info_b64,created_at,due_at,display_id)
-     SELECT '$(b64e "$task")','$(b64e "$info")',$now,$due,MAX(n) FROM slots;
+     ) INSERT INTO reminders(task_b64,info_b64,created_at,due_at,status,display_id)
+     SELECT '$(b64e "$task")','$(b64e "$info")',$now,$due,'$status',MAX(n) FROM slots;
      SELECT display_id FROM reminders WHERE id=last_insert_rowid();") || return 1
   [[ "$id" =~ ^[1-9][0-9]*$ ]] || return 1
 
   printf 'Added #%s: %s\nWhen: %s\n' "$id" "$task" "$(fmt "$due")"
   [[ -n "$info" ]] && printf 'Info: %s\n' "$info"
   return 0
+}
+
+cmd_k() {
+  [[ $# -ge 1 && $# -le 2 ]] || {
+    echo 'Usage: crast k "TASK" ["INFO"]' >&2
+    return 2
+  }
+  cmd_add "$1" whenever "${2:-}"
 }
 
 cmd_show_detail() {
@@ -328,23 +378,25 @@ cmd_show_detail() {
   task=$(b64d "$task64")
   info=$(b64d "$info64")
   display="$status"
+  [[ "$status" == completed ]] && display=noice
   now=$(date +%s)
 
-  if [[ "$status" != completed && "$status" != paused ]] &&
+  if [[ "$status" == pending || "$status" == notified ]] &&
      [[ "$(crast_query "SELECT COUNT(*) FROM reminders WHERE id=$rid AND EXISTS (SELECT 1 FROM bundles b WHERE b.id=reminders.bundle_id AND b.paused=1);")" == 1 ]]; then
-    display=suspended
+    display="can't even"
     when=$(fmt "$due")
   elif [[ "$status" == paused ]]; then
+    display="not now"
     when=$(fmt "$due")
   else
     when=$(fmt "$due")
-    [[ "$status" == pending && $due -le $now ]] && display=due
-    [[ "$status" == notified ]] && display=overdue
-      [[ "$display" == pending ]] && display=active
+    [[ "$status" == pending && $due -le $now ]] && display="now"
+    [[ "$status" == notified ]] && display=panic
+    [[ "$display" == pending ]] && display=finna
   fi
 
   printf '%-9s %s\n' \
-    'ID:' "$1" \
+    'THING:' "$1" \
     'Task:' "$task" \
     'Status:' "$display" \
     'When:' "$when" \
@@ -359,8 +411,8 @@ cmd_show() {
     return $?
   fi
 
-  [[ $# -le 1 && "$mode" =~ ^(active|all|paused)$ ]] || {
-    echo 'Usage: crast show [all|paused|ID]' >&2
+  [[ $# -le 1 && "$mode" =~ ^(active|all|paused|whenever)$ ]] || {
+    echo 'Usage: crast what [all|paused|whenever|THING]' >&2
     return 2
   }
 
@@ -368,7 +420,7 @@ cmd_show() {
 }
 
 cmd_done() {
-  [[ $# -eq 1 && "$1" =~ ^[0-9]+$ ]] || { echo 'Usage: crast done ID' >&2; return 2; }
+  [[ $# -eq 1 && "$1" =~ ^[0-9]+$ ]] || { echo 'Usage: crast noice THING' >&2; return 2; }
   local row rid task64 status now changed
   row=$(getrow "$1"); [[ -n "$row" ]] || { echo "Error: #$1 not found." >&2; return 1; }
   IFS=$'\t' read -r rid task64 _ _ _ status _ _ _ _ <<< "$row"
@@ -385,16 +437,19 @@ cmd_done() {
 }
 
 cmd_snooze() {
-  [[ $# -ge 1 && $# -le 3 && "$1" =~ ^[0-9]+$ ]] || { echo 'Usage: crast snooze ID [DURATION] [--exact]' >&2; return 2; }
+  [[ $# -ge 1 && $# -le 3 && "$1" =~ ^[0-9]+$ ]] || { echo 'Usage: crast snooze THING [DURATION] [--exact]' >&2; return 2; }
   local id="$1" spec='' exact=0 row rid status due requested rc
   shift
   if [[ $# -gt 0 && "$1" != --exact ]]; then spec="$1"; shift; fi
   if [[ $# -gt 0 && "$1" == --exact ]]; then exact=1; shift; fi
-  [[ $# -eq 0 ]] || { echo 'Usage: crast snooze ID [DURATION] [--exact]' >&2; return 2; }
+  [[ $# -eq 0 ]] || { echo 'Usage: crast snooze THING [DURATION] [--exact]' >&2; return 2; }
   row=$(getrow "$id"); [[ -n "$row" ]] || { echo "Error: #$id not found." >&2; return 1; }
   IFS=$'\t' read -r rid _ _ _ _ status _ _ _ _ <<< "$row"
   [[ "$status" != completed ]] || { echo "Error: #$id is complete." >&2; return 1; }
-  [[ "$status" != paused ]] || { echo "Error: #$id is paused. Use crast resume $id." >&2; return 1; }
+  [[ "$status" != paused && "$status" != whenever ]] || {
+    echo "Error: #$id is $status. Schedule it with crast ugh $id." >&2
+    return 1
+  }
   if [[ -z "$spec" ]]; then read -r -p 'Snooze for [10m]: ' spec || return 1; spec=${spec:-10m}; fi
   requested=$(parse_when "$spec"); rc=$?
   (( rc == 0 )) || { echo "Error: could not understand snooze: $spec" >&2; return 2; }
@@ -404,12 +459,12 @@ cmd_snooze() {
 }
 
 cmd_pause() {
-  if [[ $# -eq 1 && "$1" =~ ^[Bb][0-9]+$ ]]; then
+  if [[ $# -eq 1 && "$1" =~ ^[BbCc][0-9]+$ ]]; then
     python3 "$HOME/.local/bin/crast-local" "$DB" bundle-pause "${1^^}"
     return $?
   fi
   [[ $# -eq 1 && "$1" =~ ^[0-9]+$ ]] || {
-    echo 'Usage: crast pause ID' >&2
+    echo 'Usage: crast later THING' >&2
     return 2
   }
 
@@ -422,6 +477,11 @@ cmd_pause() {
   }
 
   IFS=$'\t' read -r rid task64 _ _ _ status _ _ _ _ <<< "$row"
+
+  if [[ "$status" == whenever ]]; then
+    echo "#$1 is already unscheduled."
+    return 0
+  fi
 
   if [[ "$status" == paused ]]; then
     echo "#$1 is already paused."
@@ -447,12 +507,12 @@ cmd_pause() {
 }
 
 cmd_resume() {
-  if [[ $# -eq 1 && "$1" =~ ^[Bb][0-9]+$ ]]; then
+  if [[ $# -eq 1 && "$1" =~ ^[BbCc][0-9]+$ ]]; then
     python3 "$HOME/.local/bin/crast-local" "$DB" bundle-resume "${1^^}"
     return $?
   fi
   [[ $# -ge 1 && $# -le 2 && "$1" =~ ^[0-9]+$ ]] || {
-    echo 'Usage: crast resume ID ["WHEN"]' >&2
+    echo 'Usage: crast ugh THING ["WHEN"]' >&2
     return 2
   }
 
@@ -466,8 +526,8 @@ cmd_resume() {
 
   IFS=$'\t' read -r rid task64 _ _ _ status _ _ _ _ <<< "$row"
 
-  [[ "$status" == paused ]] || {
-    echo "Error: #$1 is not paused." >&2
+  [[ "$status" == paused || "$status" == whenever ]] || {
+    echo "Error: #$1 is neither paused nor unscheduled." >&2
     return 1
   }
 
@@ -479,7 +539,7 @@ cmd_resume() {
       return 2
     }
 
-    read -r -e -p 'Resume when: ' spec || return 1
+    read -r -e -p 'Schedule when: ' spec || return 1
   fi
 
   [[ -n "$(trim "$spec")" ]] || {
@@ -497,7 +557,7 @@ cmd_resume() {
          due_at=$due,
          notified_at=NULL,
          completed_at=NULL
-     WHERE id=$rid AND status='paused';
+     WHERE id=$rid AND display_id=$1 AND status='$status';
      SELECT changes();") || return 1
 
   [[ "$changed" == 1 ]] || {
@@ -505,23 +565,17 @@ cmd_resume() {
     return 1
   }
 
-  printf 'Resumed #%s: %s\nWhen: %s\n' \
+  printf 'Scheduled #%s: %s\nWhen: %s\n' \
     "$1" "$(b64d "$task64")" "$(fmt "$due")"
 }
 
 cmd_kill() {
-  [[ $# -eq 1 && "$1" =~ ^[0-9]+$ ]] || { echo 'Usage: crast kill ID' >&2; return 2; }
-  local row rid task64 changed
-  row=$(getrow "$1"); [[ -n "$row" ]] || { echo "Error: #$1 not found." >&2; return 1; }
-  IFS=$'\t' read -r rid task64 _ _ _ _ _ _ _ _ <<< "$row"
-  changed=$(crast_mutate kill "DELETE FROM reminders WHERE id=$rid AND display_id=$1; SELECT changes();") || return 1
-  [[ "$changed" == 1 ]] || { echo "Error: reminder state changed." >&2; return 1; }
-  printf 'Killed #%s: %s\n' "$1" "$(b64d "$task64")"
+  exec python3 "$HOME/.local/bin/crast-local" "$DB" discard "$@"
 }
 
 cmd_edit() {
   [[ $# -eq 1 && "$1" =~ ^[0-9]+$ ]] || {
-    echo 'Usage: crast edit ID' >&2
+    echo 'Usage: crast hmm THING' >&2
     return 2
   }
 
@@ -541,14 +595,14 @@ cmd_edit() {
 
   read -e -i "$task" -p 'Task: ' newtask || return 1
 
-  if [[ "$status" != paused ]]; then
+  if [[ "$status" != paused && "$status" != whenever ]]; then
     read -e -i "$(date -d "@$due" '+%m/%d/%Y %H:%M')" \
       -p 'When: ' newwhen || return 1
   fi
 
   newinfo64="$info64"
   if [[ "$info" == *$'\n'* || "$info" == *$'\r'* ]] || [[ "$(b64e "$info")" != "$info64" ]]; then
-    echo "Preserving multiline notes. Use crast edit $1 --info to change them."
+    echo "Preserving multiline notes. Use crast hmm $1 --info to change them."
   else
     read -e -i "$info" -p 'Info: ' newinfo || return 1
     newinfo64="$(b64e "$(one_line "$newinfo")")"
@@ -562,11 +616,11 @@ cmd_edit() {
     return 2
   }
 
-  if [[ "$status" == paused ]]; then
+  if [[ "$status" == paused || "$status" == whenever ]]; then
     changed=$(crast_mutate edit "UPDATE reminders
        SET task_b64='$(b64e "$newtask")',
            info_b64='$newinfo64'
-       WHERE id=$rid AND status='paused';
+       WHERE id=$rid AND display_id=$1 AND status='$status';
        SELECT changes();") || return 1
   else
     newdue=$(parse_when "$newwhen") || {
@@ -592,8 +646,8 @@ cmd_edit() {
 
   printf 'Updated #%s: %s\n' "$1" "$newtask"
 
-  if [[ "$status" == paused ]]; then
-    echo 'Status: paused'
+  if [[ "$status" == paused || "$status" == whenever ]]; then
+    echo "Status: $status"
   else
     printf 'When: %s\n' "$(fmt "$newdue")"
   fi
@@ -606,6 +660,19 @@ details_gui() {
   [[ -n "$row" ]] || return
 
   IFS=$'\t' read -r _ display_id task64 info64 _ due status _ _ snoozes _ <<< "$row"
+
+  case "$status" in
+    pending)
+      if (( due <= $(date +%s) )); then
+        status=now
+      else
+        status=finna
+      fi
+      ;;
+    notified) status=panic ;;
+    paused) status="not now" ;;
+    completed) status=noice ;;
+  esac
 
   task=$(b64d "$task64")
   info=$(b64d "$info64")
@@ -796,16 +863,9 @@ cmd_notify() {
   [[ -n "$info" ]] && body+=$'\n\n'"$info"
 
   exec {fd}< <(
-    exec stdbuf -oL notify-send \
-      --app-name="Crastinate Pro" \
-      --icon=appointment-soon \
-      --urgency="$urgency" \
-      --print-id \
-      --action=details=Details \
-      --action=snooze=Snooze \
-      --action=done=Done \
-      "$title" \
-      "$task"$'\n'"$body"
+    exec python3 "$HOME/.local/bin/crast-local" \
+      "$DB" desktop-notify \
+      "$urgency" "$title" "$task"$'\n'"$body"
   )
   pid=$!
 
@@ -1017,7 +1077,24 @@ cmd_tick() {
   crast_daily_briefing || echo "Crastinate Pro briefing failed; will retry." >&2
 }
 
+case "${1:-}" in
+  prob) shift; set -- add "$@" ;;
+  what) shift; set -- show "$@" ;;
+  noice) shift; set -- done "$@" ;;
+  nah) shift; set -- kill "$@" ;;
+  later) shift; set -- pause "$@" ;;
+  ugh|schedule) shift; set -- resume "$@" ;;
+  oops) shift; set -- undo "$@" ;;
+  hmm) shift; set -- edit "$@" ;;
+  clump|pile) shift; set -- bundle "$@" ;;
+  declump|flat) shift; set -- unbundle "$@" ;;
+  nacho) shift; set -- merge "$@" ;;
+  bruh) shift; set -- spread "$@" ;;
+  omg) shift; set -- help "$@" ;;
+esac
+
 case "${1:---help}" in
+  k) shift; cmd_k "$@" ;;
   add) shift; cmd_add "$@" ;;
   show) shift; cmd_show "$@" ;;
   bundle)
