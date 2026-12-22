@@ -85,6 +85,7 @@ def show(db, args):
     if len(args) != 1:
         raise ValueError("Usage: crast clump show CLUMP_ID")
 
+    from .core import display_status
     bundle = get_bundle(db, args[0])
 
     label = " [CAN'T EVEN]" if bundle["paused"] else ""
@@ -114,18 +115,7 @@ def show(db, args):
             if row["display_id"] is not None
             else "--"
         )
-        status = row["status"]
-
-        if bundle["paused"] and status in ("pending", "notified"):
-            status = "can't even"
-        elif status == "pending":
-            status = "now" if row["due_at"] <= now else "finna"
-        elif status == "notified":
-            status = "panic"
-        elif status == "paused":
-            status = "not now"
-        elif status == "completed":
-            status = "noice"
+        status = display_status(row, now, bundle["paused"])
         print(f"  {number}  {status:<11} {due}  {task}")
 
 

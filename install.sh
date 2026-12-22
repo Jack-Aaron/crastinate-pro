@@ -6,7 +6,7 @@ case "${1:-}" in
   --cli-only|'') ;;
   *) echo "Usage: bash install.sh [--cli-only]" >&2; exit 2 ;;
 esac
-need=(bash python3 date base64 flock)
+need=(bash python3 date)
 if [[ $# == 0 ]]; then
   need+=(systemctl loginctl gdbus busctl zenity notify-send timeout)
 fi
@@ -25,9 +25,11 @@ fi
 dest="$HOME/.local/bin"
 units="$HOME/.config/systemd/user"
 mkdir -p "$dest"
-for file in bin/crast bin/crast-local bin/crast-bundles.py; do
+for file in bin/crast bin/crast-local; do
   install -m 755 "$file" "$dest/"
 done
+mkdir -p "$dest/crastlib"
+install -m 644 bin/crastlib/*.py "$dest/crastlib/"
 "$dest/crast" help >/dev/null
 if [[ $# == 0 ]]; then
   mkdir -p "$units"
